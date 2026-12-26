@@ -8,7 +8,7 @@ from scipy import ndimage as ndi
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 import fast_simplification, xatlas
-from . import fbx, glb, lowpoly
+from . import apose, fbx, glb, lowpoly
 from .paint import Painter
 from .rig import Rig, PARENT, ARMS, pose, normalize, ANIMS
 from .util import vertex_normals, surface_samples
@@ -70,7 +70,12 @@ def build(folder, shape, materials, out=None, faces=24000, texture=2048, name='C
     t0 = time.time(); say = lambda *a: log(f'{time.time() - t0:5.1f}s', *a); f = Path(folder); out = Path(out or f / 'character.glb'); c, views, classes, detail = load_sheet(f)
     V, F, _, _ = shape if isinstance(shape, tuple) else glb.read(shape); M = materials if isinstance(materials, tuple) else glb.read(materials)
     if M[3] is None: raise ValueError('the material mesh has no texture')
-    V, F = weld(V, F); V, norm = normalize(V, c); ref = texture_points(M); ref = (norm(ref[0]), ref[1], ref[2]); N = vertex_normals(V, F); i, b = surface_samples(V, F, samples); hp = (V[F[i]] * b[..., None]).sum(1); hn = (N[F[i]] * b[..., None]).sum(1); hn /= np.linalg.norm(hn, axis=1, keepdims=True) + 1e-9
+    V, F = weld(V, F); ref = texture_points(M)
+    if c.get('mirror'): V, F, ref = V * [-1, 1, 1], F[:, ::-1], (ref[0] * [-1, 1, 1], ref[1] * [-1, 1, 1], ref[2])
+    V, norm = normalize(V, c); ref = (norm(ref[0]), ref[1], ref[2])
+    if c.get('apose'):
+        i, b = surface_samples(V, F, samples); pose = apose.find(apose.silhouette((V[F[i]] * b[..., None]).sum(1))) or c['apose']; V = apose.raise_arms(pose, V); ref = (*apose.raise_arms(pose, ref[0], ref[1]), ref[2]); c['apose'] = pose; say('arms raised by', round(pose['angle'], 1), 'degrees')
+    N = vertex_normals(V, F); i, b = surface_samples(V, F, samples); hp = (V[F[i]] * b[..., None]).sum(1); hn = (N[F[i]] * b[..., None]).sum(1); hn /= np.linalg.norm(hn, axis=1, keepdims=True) + 1e-9
     rig = Rig(c, V, hp); say('joints', {k: np.round(v, 3).tolist() for k, v in rig.J.items()}, 'arm swing', rig.down); painter = Painter(c, rig, views, classes, detail, hp, hn, lookup(ref, hp, hn), (V, F, N, lookup(ref, V, N)), say)
     low = style == 'low poly'
 

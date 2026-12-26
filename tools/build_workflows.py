@@ -24,9 +24,9 @@ def build(image="tpose_sheet.jpg"):
     def n(k, c, pos, lit=None, lk=None):
         N.append((k, c, pos, lit or {}, lk or {}))
 
-    G.append(("1. T-pose sheet: front, side, back on white. Stops here when it is not a T-pose", -40, -40, 1800, 560, "#3f789e"))
+    G.append(("1. T-pose sheet: front, side, back on white. Stops here when the picture cannot be used", -40, -40, 1800, 560, "#3f789e"))
     n("load", "LoadImage", [0, 40], {"image": image})
-    n("sheet", "TPoseSheet", [360, 40], {"name": "character"}, {"image": ("load", 0)})
+    n("sheet", "TPoseSheet", [360, 40], {"name": "character", "picture": "smooth"}, {"image": ("load", 0)})
     n("measured", "PreviewImage", [720, 40], {}, {"images": ("sheet", 1)})
     n("info", "PreviewAny", [1080, 40], {}, {"source": ("sheet", 2)})
     n("white", "TPoseViews", [360, 260], {"background": "white"}, {"character": ("sheet", 0)})

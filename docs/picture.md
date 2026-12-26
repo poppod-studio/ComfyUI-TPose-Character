@@ -4,10 +4,10 @@ One picture with three full-body views of the same character: front, side, back.
 
 | Needed | Why |
 |---|---|
-| Strict T-pose in all three views | arms that touch the body become one piece with it and cannot be rigged |
+| T-pose, or an A-pose with the arms clear of the body | arms that touch the body become one piece with it and cannot be rigged. The T-pose is the safer choice: raised arms stretch the cloth at the shoulder |
 | Pure white background, no shadow on the floor | the figure is cut out by colour |
 | Same height, gaps between the figures | the views are measured against each other |
-| Side view faces the right edge of the picture | front, side and back are matched by order |
+| Order front, side, back; the side view is a strict profile | the views are matched by order. Whether the side view looks right or left is found by the toes |
 | Even light | light in the picture ends up in the texture |
 
 ## Prompt
@@ -20,6 +20,16 @@ Character: cute chibi boy with a big head, short curly black hair, dark brown sk
 ```
 
 If the generator accepts a reference picture, attach a T-pose sheet that worked and start with: `Use the attached image only as a reference for layout, pose and rendering style. Create a new character.`
+
+### Low-poly sheet
+
+For a picture that already has the look of a low-poly game, replace the last sentence before `Character:` (from `Soft even studio light`) with:
+
+```text
+Stylized low-poly game character, large flat facets with one solid colour each, hard edges, no outlines, no texture detail, no gradients, soft even light, orthographic view.
+```
+
+Set **picture** on *T-Pose Sheet* and **style** on *Build Character* to `low poly`.
 
 ## What makes it easier
 

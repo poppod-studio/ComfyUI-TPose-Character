@@ -10,6 +10,17 @@ sheet ─► split, check, measure ─► Hunyuan3D-2mv shape ─► TRELLIS.2 m
 
 The three figures are cut out and scaled to the same height. K-means finds the material colours (skin, hair, shirt, …) and joins shades of the same material. A large patch of clearly another hue, such as a cream shirt under a green jacket, becomes a material of its own. A thin dark line far from the rest of its material is a shadow and is left open. The outline of the front view gives arm pits, crotch, neck, elbows, wrists and knees, and the skirt edge if there is one. When the arms do not reach far enough to the sides, the step stops: every later step depends on the T-pose.
 
+Arms that slant down by more than 20 degrees (an A-pose) are raised (`apose.py`). The shape is still made from the pictures as they were drawn. Then the arms are turned up around the shoulder, on the mesh and in the pictures, and every later step only sees a T-pose. When the side view looks left, the shape is made as a mirror image and turned back at the end.
+
+The left and right half of front and back are compared. Where they clearly differ, for example hair over one shoulder, the side view counts less on the side it does not show.
+
+With **picture** on `low poly` the sheet is read differently, because every facet has exactly one colour and small differences are real:
+
+- Only specks are joined with their surroundings. There are no soft shadows to look for.
+- Eyes and brows are the dark spots with skin around them.
+- What hangs from the hair moves with the head, whatever its colour.
+- A border between a light and a dark facet of the same cloth is no border between materials, so more of the surface gets its material straight from the picture.
+
 ## 2. Shape and material map (ComfyUI)
 
 Hunyuan3D-2mv makes the shape from the three views. TRELLIS.2 paints it once more. Its colours drift away from the picture, but its **borders** between materials follow the shape well, so only those are used.

@@ -38,15 +38,16 @@ class TPoseSheet(IO.ComfyNode):
     def define_schema(cls):
         return IO.Schema(
             node_id="TPoseSheet", display_name="T-Pose Sheet (split + check)", category="3d/character",
-            description="Splits one picture with front, side and back view (white background, T-pose) and measures the joints. Stops with an explanation when it is not a T-pose.",
-            inputs=[IO.Image.Input("image"), IO.String.Input("name", default="character", tooltip="Used for the file names.")],
+            description="Splits one picture with front, side and back view (white background, T-pose or A-pose) and measures the joints. Stops with an explanation when the picture cannot be used.",
+            inputs=[IO.Image.Input("image"), IO.String.Input("name", default="character", tooltip="Used for the file names."),
+                    IO.Combo.Input("picture", options=list(sheet.PICTURES), default="smooth", optional=True, tooltip="How the sheet is drawn. smooth: soft shading, right for most pictures. low poly: visible facets of one colour each.")],
             outputs=[Character.Output(display_name="character"), IO.Image.Output(display_name="measured"), IO.String.Output(display_name="info")])
 
     @classmethod
-    def execute(cls, image, name) -> IO.NodeOutput:
+    def execute(cls, image, name, picture="smooth") -> IO.NodeOutput:
         folder = tempfile.mkdtemp(prefix="tpose_", dir=_temp()); im = Image.fromarray((image[0, ..., :3].cpu().numpy() * 255).round().astype(np.uint8))
         try:
-            c, warn = sheet.prepare(im, folder)
+            c, warn = sheet.prepare(im, folder, picture)
         except sheet.NotTPose as e:
             raise ValueError(f"This sheet cannot be used: {e}") from e
         info = "\n".join([f"arm span {c['span']:.2f} of the body height", f"skirt or wide hem: {'yes' if c['hem'] else 'no'}", *warn])

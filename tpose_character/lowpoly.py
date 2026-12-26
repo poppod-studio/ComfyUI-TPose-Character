@@ -39,14 +39,38 @@ def marks(painter, p, n):
         for nm in ('front', 'back'): m = painter.soft[nm][..., 0] > .04; m = m | (painter.face[..., 0] > .04) if nm == 'front' else m; painter.ground[nm] = extend(painter.img[nm], painter.fg[nm] & ~m & ndi.binary_erosion(painter.fg[nm], iterations=4), 4)      # what the picture would show without them
     out = []
     for nm, r, c, w in painter.project(p, n)[0][:2]: f = lambda im: sample([im], r, c)[0]; out.append(((np.where(p[:, 1:2] > painter.rig.neck, f(painter.face), f(painter.soft[nm])) if nm == 'front' and painter.face.any() else f(painter.soft[nm]))[:, 0] * smooth(.1, .25, w) * f(painter.solid[nm])[:, 0], f(painter.img[nm]), f(painter.ground[nm])))
-    (a, ca, ga), (b, cb, gb) = out; q = (a >= b)[:, None]; c = np.where(q, ca, cb); return np.maximum(a, b), c, np.linalg.norm((lab(c) - lab(np.where(q, ga, gb))) * W, axis=1)
+    (a, ca, ga), (b, cb, gb) = out
+    if painter.c.get('picture') == 'low poly':                                                            # there a print or a buckle is one more facet, only the face keeps a piece of the picture: on the skin, not on the hair beside it
+        off = _off_face(painter, p); on = (painter.label[painter.tree.query(np.c_[p, n * .006], k=5, workers=4)[1]] == painter.bare).mean(1); a, b = a * (on > .5) * (p[:, 1] > painter.rig.neck) * (np.abs(off) < .016), b * 0
+    q = (a >= b)[:, None]; c = np.where(q, ca, cb); return np.maximum(a, b), c, np.linalg.norm((lab(c) - lab(np.where(q, ga, gb))) * W, axis=1)
 
 
-def _merge(C, w, mat):
+def _off_face(painter, p):
+    """how far a point is in front of the surface of the face, in body heights"""
+    if not hasattr(painter, 'bare'): painter.bare = np.bincount(painter.label[_near_eyes(painter, painter.hp)]).argmax() if painter.marks else -1
+    if not hasattr(painter, 'plane'):
+        q = painter.hp[(painter.label == painter.bare) & (painter.hp[:, 1] > painter.rig.neck) & (painter.hn[:, 2] > .5)] if painter.bare >= 0 else []; painter.plane = None
+        if len(q) > 200:
+            f = lambda q: np.c_[np.ones(len(q)), q[:, 0], q[:, 1], q[:, 0] ** 2, q[:, 1] ** 2, q[:, 0] * q[:, 1]]; A, w = f(q), np.ones(len(q))
+            for _ in range(15): k = np.linalg.lstsq(A * w[:, None], q[:, 2] * w, rcond=None)[0]; w = 1 / (1 + ((q[:, 2] - A @ k) / .006) ** 2)
+            painter.plane = f, k
+    return np.zeros(len(p)) if painter.plane is None else p[:, 2] - painter.plane[0](p) @ painter.plane[1]
+
+
+def _strands(painter, V, material, col):
+    """a strand in front of the face got the skin beside it in the picture on its inner side: it is hair all round (in place)"""
+    q = painter.c['hair'] + painter.c.get('hang', []); hair = np.isin(material, q) & (V[:, 1] > painter.rig.neck - .05); off = _off_face(painter, V)
+    if painter.plane is None or hair.sum() < 50: return
+    out = np.where((material == painter.bare) & (V[:, 1] > painter.rig.neck) & (off > .012) & (np.abs(V[:, 0]) > .02))[0]; front = np.where(hair & (off > .006))[0]
+    if not len(out) or len(front) < 50: return
+    d, j = cKDTree(V[front]).query(V[out], workers=4); ok = d < .03; material[out[ok]] = material[front[j[ok]]]; col[out[ok]] = col[front[j[ok]]]
+
+
+def _merge(C, w, mat, facets=False):
     """join colours that are the same thing in light and shade (inside a material), or nearly the same colour (anywhere). The larger one gives the colour"""
     C, w, mat = [c for c in C], list(w), [{m} for m in mat]
     while len(C) > 1:
-        c = np.array(C); L = c[:, 0]; hue = c[:, 1:] / (L[:, None] + 16) * 70; d = lambda x: np.linalg.norm(x[:, None] - x[None], axis=2); m = np.array([[bool(a & b) for b in mat] for a in mat]); D = np.minimum(d(c * W) / 11, np.where(m, np.maximum(d(hue) / 17, np.abs(L[:, None] - L) / 40), 9)) + np.eye(len(c)) * 1e9; i, j = np.unravel_index(D.argmin(), D.shape)
+        c = np.array(C); L = c[:, 0]; hue = c[:, 1:] / (L[:, None] + 16) * 70; d = lambda x: np.linalg.norm(x[:, None] - x[None], axis=2); m = np.array([[bool(a & b) for b in mat] for a in mat]); D = np.minimum(d(c * W) / 11, np.where(m, np.maximum(d(hue) / 17, np.abs(L[:, None] - L) / 40), 9)) + np.eye(len(c)) * 1e9; D = d(c * W) / 6 + np.eye(len(c)) * 1e9 if facets else D; i, j = np.unravel_index(D.argmin(), D.shape)
         if D[i, j] > 1: break
         if w[j] > w[i]: i, j = j, i
         w[i] += w[j]; mat[i] |= mat[j]; del C[j], w[j], mat[j]
@@ -58,20 +82,21 @@ def _shade_distance(T, C):
     hue = lambda c: c[:, 1:] / (c[:, :1] + 16) * 70; return np.maximum(np.linalg.norm(hue(T)[:, None] - hue(C), axis=2) / 12, np.abs(T[:, :1] - C[:, 0]) / 32)
 
 
-def flat_colours(V, F, col, known, material, face=(), small=5e-4):
-    """one flat colour per vertex -> (score per vertex and colour, palette in sRGB). known = False where an eye or a print hides the base colour; face = some vertices of the face"""
+def flat_colours(V, F, col, known, material, face=(), small=5e-4, facets=False):
+    """one flat colour per vertex -> (score per vertex and colour, palette in sRGB). known = False where an eye or a print hides the base colour; face = some vertices of the face.
+    facets = the picture is low-poly itself: its light and dark facets are kept, nothing counts as a shadow"""
     T = lab(col); area = np.zeros(len(V)); a = np.linalg.norm(face_normals(V, F), axis=1) / 2
     for i in range(3): np.add.at(area, F[:, i], a / 3)
-    C = []; w = []; of = []
+    C = []; w = []; of = []; K = 10 if facets else 6
     for m in np.unique(material):                                                                   # start colours: the main ones of every material
         q = np.where((material == m) & known)[0]
         if area[q].sum() < small: continue
-        c = T[np.random.default_rng(0).choice(q, 6, p=area[q] / area[q].sum())]
+        c = T[np.random.default_rng(0).choice(q, K, p=area[q] / area[q].sum())]
         for _ in range(12):
-            j = np.linalg.norm((T[q][:, None] - c) * W, axis=2).argmin(1); s = np.bincount(j, area[q], 6); c = np.where(s[:, None] > 0, np.stack([np.bincount(j, area[q] * T[q, k], 6) for k in range(3)], 1) / np.maximum(s, 1e-12)[:, None], c)
+            j = np.linalg.norm((T[q][:, None] - c) * W, axis=2).argmin(1); s = np.bincount(j, area[q], K); c = np.where(s[:, None] > 0, np.stack([np.bincount(j, area[q] * T[q, k], K) for k in range(3)], 1) / np.maximum(s, 1e-12)[:, None], c)
         C.append(c[s > 0]); w.append(s[s > 0]); of.append(np.full((s > 0).sum(), m))
-    start, w, of = map(np.concatenate, (C, w, of)); C, mats = _merge(start, w, of); k = len(C)
-    D = np.linalg.norm((T[:, None] - C) * W, axis=2); D = np.minimum(D, _shade_distance(T, C) * 9); S = np.exp(-(D / 9) ** 2) + 1e-6; S *= np.stack([np.where(np.isin(material, list(m)), 1, .01) for m in mats], 1); S /= S.sum(1, keepdims=True); S[~known] = 0      # a light spot on the forehead is no shirt
+    start, w, of = map(np.concatenate, (C, w, of)); C, mats = _merge(start, w, of, facets); k = len(C)
+    D = np.linalg.norm((T[:, None] - C) * W, axis=2); D = D if facets else np.minimum(D, _shade_distance(T, C) * 9); S = np.exp(-(D / 9) ** 2) + 1e-6; S *= np.stack([np.where(np.isin(material, list(m)), 1, .01) for m in mats], 1); S /= S.sum(1, keepdims=True); S[~known] = 0      # a light spot on the forehead is no shirt
     e = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1), axis=0); i, j = e.T; ok = known[i] & known[j]
     g = np.where(ok, np.exp(-(np.linalg.norm((T[i] - T[j]) * W, axis=1) / 8) ** 2), .3) + .02; A = coo_matrix((np.r_[g, g], (np.r_[i, j], np.r_[j, i])), (len(V),) * 2).tocsr(); A = diags(1 / np.maximum(np.asarray(A.sum(1)).ravel(), 1e-9)) @ A; S0 = S
     for t in range(60): S = .1 * S0 + (.9 + .1 * ~known[:, None]) * (A @ S)
@@ -79,27 +104,30 @@ def flat_colours(V, F, col, known, material, face=(), small=5e-4):
         L = S.argmax(1); same = L[i] == L[j]; n, comp = connected_components(coo_matrix((np.ones(same.sum()), (i[same], j[same])), (len(V),) * 2), directed=False); size = np.bincount(comp, area, n); bad = np.where(size[comp] < small)[0]
         b = ~same & ((size[comp[i]] < small) != (size[comp[j]] < small))
         if not len(bad) or not b.any(): break
-        lo = np.where(size[comp[i[b]]] < small, i[b], j[b]); hi = np.where(size[comp[i[b]]] < small, j[b], i[b]); v = np.zeros((n, k)); np.add.at(v, (comp[lo], L[hi]), 1); go = v[comp[bad]].sum(1) > 0; bad = bad[go]; S[bad] = np.eye(k)[v[comp[bad]].argmax(1)]
+        lo = np.where(size[comp[i[b]]] < small, i[b], j[b]); hi = np.where(size[comp[i[b]]] < small, j[b], i[b]); v = np.zeros((n, k)); np.add.at(v, (comp[lo], L[hi]), 1); go = v[comp[bad]].sum(1) > 0
+        if facets: q = np.stack([np.bincount(comp, area * known * T[:, x], n) for x in range(3)], 1) / np.maximum(np.bincount(comp, area * known, n), 1e-12)[:, None]; go &= ~((np.linalg.norm((q - C[v.argmax(1)]) * W, axis=1) > 25) & (size > .3 * small))[comp[bad]]      # a goggle lens is small, but nothing round it has its colour
+        bad = bad[go]; S[bad] = np.eye(k)[v[comp[bad]].argmax(1)]
     stuff = np.unique(material, return_inverse=True)[1].reshape(-1); parts_of = lambda x: connected_components(coo_matrix((np.ones(x.sum()), (i[x], j[x])), (len(V),) * 2), directed=False)
     for t in range(4):                                                                              # the same for the materials: only parts of some size count
-        same = stuff[i] == stuff[j]; n, comp = parts_of(same); tiny = np.bincount(comp, area, n)[comp] < .003; b = ~same & (tiny[i] != tiny[j])
+        same = stuff[i] == stuff[j]; n, comp = parts_of(same); tiny = np.bincount(comp, area, n)[comp] < (.0006 if facets else .003); b = ~same & (tiny[i] != tiny[j])
         if not b.any(): break
         lo, hi = np.where(tiny[i[b]], i[b], j[b]), np.where(tiny[i[b]], j[b], i[b]); v = np.zeros((n, stuff.max() + 1)); np.add.at(v, (comp[lo], stuff[hi]), 1); go = v[comp].sum(1) > 0; stuff = np.where(go, v[comp].argmax(1), stuff)
     for t in range(12):                                                                             # light and shade fade in slowly, a real border is one step: join parts with a soft border
         L = S.argmax(1); same = (L[i] == L[j]) & (stuff[i] == stuff[j]); n, comp = parts_of(same); size = np.bincount(comp, area, n); b = np.where(~same & ok)[0]; pa, pb = comp[i[b]], comp[j[b]]; lo, hi = np.where(size[pa] < size[pb], pa, pb), np.where(size[pa] < size[pb], pb, pa)
-        key, inv = np.unique(lo.astype(np.int64) * n + hi, return_inverse=True); step = np.linalg.norm((T[i[b]] - T[j[b]]) * W, axis=1); o = np.lexsort((step, inv)); cnt = np.bincount(inv); med = step[o][np.r_[0, np.cumsum(cnt)[:-1]] + cnt // 2]; q = np.unique(np.r_[key // n, key % n]); mean = np.zeros((n, 3)); r = np.isin(comp, q) & known; order = np.argsort(comp[r], kind='stable'); parts = np.split(T[r][order], np.cumsum(np.bincount(comp[r], minlength=n))[:-1]); mean[q] = [np.median(parts[c], 0) if len(parts[c]) else 0 for c in q]
-        far = np.linalg.norm((mean[key // n] - mean[key % n]) * W, axis=1); soft = med / np.maximum(far, 1e-6); other = np.bincount(inv, stuff[i[b]] != stuff[j[b]]) > .5 * cnt; shade = np.array([_shade_distance(mean[[x // n]], mean[[x % n]])[0, 0] for x in key]) < 1; go = ((soft < SOFT) | (far < 12)) & (cnt >= 8) & (~other | shade & (size[key // n] < .006)); best = {}
+        key, inv = np.unique(lo.astype(np.int64) * n + hi, return_inverse=True); step = np.linalg.norm((T[i[b]] - T[j[b]]) * W, axis=1); o = np.lexsort((step, inv)); cnt = np.bincount(inv); med = step[o][np.r_[0, np.cumsum(cnt)[:-1]] + cnt // 2]; q = np.unique(np.r_[key // n, key % n]); mean = np.zeros((n, 3)); r = np.isin(comp, q) & known; order = np.argsort(comp[r], kind='stable'); parts = np.split(T[r][order], np.cumsum(np.bincount(comp[r], minlength=n))[:-1]); mean[q] = np.reshape([np.median(parts[c], 0) if len(parts[c]) else np.zeros(3) for c in q], (-1, 3))
+        far = np.linalg.norm((mean[key // n] - mean[key % n]) * W, axis=1); soft = med / np.maximum(far, 1e-6); other = np.bincount(inv, stuff[i[b]] != stuff[j[b]]) > .5 * cnt; shade = np.array([_shade_distance(mean[[x // n]], mean[[x % n]])[0, 0] for x in key]) < 1; go = ((soft < SOFT) | (far < 12)) & (cnt >= 8) & (~other | shade & (size[key // n] < .006)) if not facets else far < 6; best = {}
         for c in np.where(go)[0]: best[key[c] // n] = min(best.get(key[c] // n, (9, 0)), (soft[c], key[c] % n))
         if not best: break
         L_of = np.zeros(n, int); L_of[comp] = L; to = np.full(n, -1); to[list(best)] = [L_of[h] for _, h in best.values()]; r = np.where(to[comp] >= 0)[0]; S[r] = np.eye(k)[to[comp[r]]]
     L = S.argmax(1); same = L[i] == L[j]; n, comp = connected_components(coo_matrix((np.ones(same.sum()), (i[same], j[same])), (len(V),) * 2), directed=False); size = np.bincount(comp, area, n); C = []; new = np.zeros(n, int)
     kind = np.zeros(n, int); kind[comp] = stuff; of = []; pal = []; skin = np.bincount(comp[face], minlength=n).argmax() if len(face) else -1
     for q in np.argsort(-size):                                                                     # every part has its own colour. Parts of nearly the same colour share one, and so do parts of one material, or of skin, in more or less light. The lighter half counts: the picture has its shadows painted in
-        m = np.where((comp == q) & known)[0]; m = m if len(m) > 5 else np.where(comp == q)[0]; lo, hi = np.percentile(T[m, 0], (40, 85)); m = m[(T[m, 0] >= lo) & (T[m, 0] <= hi)] if len(m) > 5 else m; own = T[m].mean(0); d = np.array([9.])
-        if C: d = np.minimum(np.linalg.norm((np.array(C) - own) * W, axis=1) / 7, _shade_distance(own[None], np.array(C))[0] / np.where(np.array(of) == -1, .8, np.where(np.array(of) == kind[q], .5, 1e-3)))
+        m = np.where((comp == q) & known)[0]; m = m if len(m) > 5 else np.where(comp == q)[0]; lo, hi = np.percentile(T[m, 0], (25, 75) if facets else (40, 85)); m = m[(T[m, 0] >= lo) & (T[m, 0] <= hi)] if len(m) > 5 else m; own = T[m].mean(0); d = np.array([9.])
+        if C and facets: d = np.linalg.norm((np.array(C) - own) * W, axis=1) / 4
+        elif C: d = np.minimum(np.linalg.norm((np.array(C) - own) * W, axis=1) / 7, _shade_distance(own[None], np.array(C))[0] / np.where(np.array(of) == -1, .8, np.where(np.array(of) == kind[q], .5, 1e-3)))
         new[q] = g = d.argmin() if d.min() < 1 else len(C)
         if g == len(C): C.append(own); of.append(kind[q]); pal.append(col[m].mean(0))
-        elif size[q] > .01 and own[0] > C[g][0]: C[g] = own; pal[g] = col[m].mean(0)
+        elif not facets and size[q] > .01 and own[0] > C[g][0]: C[g] = own; pal[g] = col[m].mean(0)
         if q == skin: of[g] = -1
     S = np.eye(len(C))[new[comp]]
     for t in range(6): S = .5 * S + .5 * (A @ S)
@@ -279,8 +307,9 @@ def make(painter, V, F, N, col, hair_cut, rig, triangles=2500, log=print):
     """dense painted mesh -> corner arrays (one vertex per triangle corner): positions, normals, uv, faces, texture"""
     V0, N0, col0 = V, N, col; V, F = skin(V, F); log('clean skin,', len(F), 'triangles')
     if len(F) > 150000: V, F = fast_simplification.simplify(V.astype('f4'), F.astype('i4'), target_count=150000, agg=3); V, F = V.astype(float), F.astype(int)
-    N = vertex_normals(V, F); j = cKDTree(np.c_[V0, N0 * .006]).query(np.c_[V, N * .006], workers=4)[1]; col, material = col0[j], painter.vlabel[j]
-    known = marks(painter, V, N)[0] < .1; face = _near_eyes(painter, V, 200); S, pal = flat_colours(V, F, col, known, material, face); log(len(pal), 'flat colours'); v, f, l = cut(V, F[~hair_cut(V, F)], S); v, f, l = thin_out(v, f, l, max(16000, 3 * triangles)); log(len(f), 'triangles with clean borders')
-    J = rig.J; ax = np.abs(v[:, 0]); y = v[:, 1]; bump = lambda t, w: np.exp(-(t / w) ** 2); arm = rig.arm(v); care = 1 + 3 * arm * (bump(ax - J['elb'][0], .025) + (ax > J['wri'][0] - .02)) + 3 * ~arm * (ax < .3) * bump(y - J['knee'][1], .025) + (6 * (painter.marks.query(v)[0] < .03) if painter.marks else 0)
+    N = vertex_normals(V, F); j = cKDTree(np.c_[V0, N0 * .006]).query(np.c_[V, N * .006], workers=4)[1]; col, material = col0[j], painter.vlabel[j]; facets = painter.c.get('picture') == 'low poly'
+    if facets: _strands(painter, V, material, col)
+    known = marks(painter, V, N)[0] < .1; face = _near_eyes(painter, V, 200); S, pal = flat_colours(V, F, col, known, material, face, small=2.5e-4 if facets else 5e-4, facets=facets); log(len(pal), 'flat colours'); v, f, l = cut(V, F[~hair_cut(V, F)], S); v, f, l = thin_out(v, f, l, max(16000, 3 * triangles)); log(len(f), 'triangles with clean borders')
+    J = rig.J; ax = np.abs(v[:, 0]); y = v[:, 1]; bump = lambda t, w: np.exp(-(t / w) ** 2); arm = rig.arm(v); care = 1 + 3 * arm * (bump(ax - J['elb'][0], .025) + (ax > J['wri'][0] - .02)) + 3 * ~arm * (ax < .3) * bump(y - J['knee'][1], .025) + (6 * (painter.marks.query(v)[0] < .03) if painter.marks else 0) + (4 * (y > rig.neck) if facets else 0)      # goggles, a mask, strands: the head of a low-poly picture has the smallest parts
     v, f, l = reduce(v, f, l, triangles, care); log(len(f), 'triangles,', len(v), 'points'); tex, uv = texture(painter, v, f, l, pal, (cKDTree(V), V, N), log=log)
     n = face_normals(v, f); n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12; corner = v[f].reshape(-1, 3); n = _soft_face(painter, corner, np.repeat(n, 3, 0), N, V, l, pal); return corner, n, uv.reshape(-1, 2), np.arange(3 * len(f)).reshape(-1, 3), tex

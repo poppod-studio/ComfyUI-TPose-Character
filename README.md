@@ -18,8 +18,8 @@ You get, from one queue:
 The nodes check the picture first and stop with an explanation if it cannot work.
 
 - Front, side and back view in **one** picture, on a **white** background, same height, not touching each other
-- **T-pose**: arms straight out to the sides, legs slightly apart
-- The side view looks to the **right**
+- **T-pose**: arms straight out to the sides, legs slightly apart. An A-pose (arms slanting down, clear of the body) also works: the arms are raised to the T
+- The side view may look to the right or to the left. Right is tested more
 - Best results: even light, no props in the hands, long hair **not** lying on the arms
 
 A prompt that works well with image generators is in [docs/picture.md](docs/picture.md).
@@ -54,10 +54,12 @@ Load `example_workflows/tpose_sheet_to_character.json`, choose your picture, typ
 
 | Step | Node | Time on an RX 7800 XT |
 |---|---|---|
-| 1. Split the sheet, check the T-pose, measure the joints | **T-Pose Sheet** | 16 s |
+| 1. Split the sheet, check the pose, measure the joints | **T-Pose Sheet** | 16 s |
 | 2. Shape from three views | Hunyuan3D-2mv | 2.6 min |
 | 3. Material map | TRELLIS.2 | 2.2 min |
 | 4. Colours, skeleton, moves, sprites, zip (CPU) | **Build Character** | 2.4 min |
+
+With 16 GB of video memory, a run that starts right after another one took 15 minutes instead of 8: the models of the last step are still loaded.
 
 The files are in `output/3d/<name>/`. Look at **measured** first: the red dots must sit on shoulders, elbows, wrists, hips, knees and ankles.
 
@@ -68,6 +70,15 @@ The files are in `output/3d/<name>/`. Look at **measured** first: the red dots m
 Set **style** on *Build Character* to `low poly`. The default `smooth` is unchanged. You get the same files, skeleton and moves, but the character has about 2 500 triangles, hard edges and one flat colour per material. Only eyes, brows, mouth and prints keep a piece of the picture.
 
 **low_poly_triangles** sets the number. Fewer triangles look more angular: 1 200 has clear facets, 5 000 is almost smooth. Without ComfyUI: `python -m tpose_character build … --low-poly 2500`.
+
+**Is your sheet itself drawn in low poly**, with visible facets? Then also set **picture** on *T-Pose Sheet* to `low poly` (`check … --picture "low poly"`). The picture is then read facet by facet: goggles, trims and dyed strands stay parts of their own, and light and dark facets are not taken for shadows. For every other kind of picture leave it on `smooth`.
+
+![low-poly sheets and the finished characters](docs/images/lowpoly_sheets.jpg)
+
+| Your sheet | **picture** | **style** |
+|---|---|---|
+| soft shading, 3D toy, cartoon | `smooth` | `smooth` or `low poly` |
+| low poly with facets | `low poly` | `low poly` or `smooth` |
 
 ## Use the character elsewhere
 
@@ -95,9 +106,9 @@ More: [docs/how-it-works.md](docs/how-it-works.md)
 
 ## Limits
 
-- Tested on six characters: child proportions, an adult, a robot, long hair and a skirt. Clothes, colours and proportions far from these may need a second try with a clearer picture.
+- Tested on nine characters: child proportions, adults, a robot, long hair, a skirt and three low-poly sheets, one of them in A-pose. Clothes, colours and proportions far from these may need a second try with a clearer picture.
 - What no view shows (under long hair, inside a skirt, the inner arm) is filled in from its surroundings.
-- The side view is used for both sides: a bag or a scar on one side appears on both.
+- The side view is used for both sides: a bag or a scar on one side appears on both. When front and back show a clear difference between left and right, such as hair over one shoulder, the unseen side is painted from front and back instead.
 - Hands have no finger joints and faces do not move.
 - A skirt swings with the legs. There is no cloth simulation.
 

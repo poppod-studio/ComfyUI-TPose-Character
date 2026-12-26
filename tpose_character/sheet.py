@@ -6,11 +6,13 @@ import numpy as np
 from pathlib import Path
 from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
+from . import apose
 from .util import lab, blur
 
 SIZE = 1536          # every view is stored as SIZE x SIZE pixels
 MIN_SPAN = .62       # arm span / body height below this is not a T-pose
 VIEWS = ('front', 'side', 'back')
+PICTURES = {'smooth': dict(merge=15.), 'low poly': dict(merge=9., max_materials=18, facets=True)}      # how near two colours of one material are. In a low-poly picture every facet has one colour, so dark brown, black and grey can be told apart
 
 
 class NotTPose(ValueError):
@@ -30,7 +32,15 @@ def figure_mask(a):
         idx = np.arange(1, n + 1); touch = ndi.maximum(near, lb, idx) > 0
         sharp = ndi.mean(np.where(rim, edge, 0), lb, idx) / np.maximum(1e-6, ndi.mean(rim.astype(float), lb, idx))
         solid |= np.isin(lb, idx[touch & (sharp > 34)])
-    return ndi.binary_opening(ndi.binary_fill_holes(solid), iterations=2)
+    solid = ndi.binary_opening(ndi.binary_fill_holes(solid), iterations=2)
+    d6 = d > 6; lb, n = ndi.label(ndi.binary_opening(d6 & ~solid, iterations=2))                  # white cloth: hardly darker than the ground where the light falls on it, but clearly in its folds, and it ends abruptly
+    if n:
+        rim = ndi.binary_dilation(~d6, iterations=3) & (lb > 0); edge = ndi.maximum_filter(d, 9) - ndi.minimum_filter(d, 9); near = ndi.binary_dilation(solid, iterations=4); size = np.bincount(lb.ravel())
+        for i in np.where(size[1:] > .002 * solid.sum())[0] + 1:
+            m = lb == i
+            if near[m].any() and np.median(d[m]) > 20 and np.median(edge[m & rim]) > 15: solid |= ndi.binary_dilation(m, iterations=2) & d6
+        solid = ndi.binary_opening(ndi.binary_fill_holes(solid), iterations=2)
+    return solid
 
 
 def split(image):
@@ -108,9 +118,9 @@ def _shadow_of(lb, i, box, cls, f, C):
     return best[0] if best else None
 
 
-def segment(views, max_materials=14, merge=15.):
+def segment(views, max_materials=14, merge=15., facets=False):
     """One shared palette for the 3 views -> {view: int8 class map, -1 = background}, palette (Lab, lightness scaled).
-    Small details (eyes, buttons, prints) become part of the material around them, so they are painted together with it."""
+    Small details (eyes, buttons, prints) become part of the material around them, so they are painted together with it. facets: a flat-coloured picture has no soft shadows to join, so only specks and dark marks (eyes, brows) are joined."""
     half = {k: np.stack([ndi.median_filter(np.asarray(Image.fromarray(v).resize((SIZE // 2,) * 2, Image.BOX))[..., i], 7) for i in range(3)], -1) for k, v in views.items()}
     fg = {k: ndi.binary_erosion(figure_mask(v)[::2, ::2], iterations=1) for k, v in views.items()}
     feat = {k: lab(h) * [LW, 1, 1] for k, h in half.items()}; g = np.random.default_rng(0)
@@ -131,7 +141,7 @@ def segment(views, max_materials=14, merge=15.):
         first[k] = cls; orig[k] = cls.copy()
     for k in views:
         cls = first[k]; area = fg[k].sum(); detail = np.zeros(cls.shape, bool); moved = np.zeros(cls.shape, bool)
-        for limit, enclosed in ((.0015, False), (.004, False), (.02, None), (.05, None), (.09, None), (.012, True), (.03, True), (.045, True)):
+        for limit, enclosed in ((.0006, False), (.004, True)) if facets else ((.0015, False), (.004, False), (.02, None), (.05, None), (.09, None), (.012, True), (.03, True), (.045, True)):
             for c in range(len(C)):
                 lb, m = ndi.label(cls == c)
                 if not m: continue
@@ -143,26 +153,29 @@ def segment(views, max_materials=14, merge=15.):
                         continue
                     t, bg, share = _neighbour(lb, i, boxes[i - 1], cls, C, c, enclosed)
                     if not enclosed and t is not None and _hue(C[c], C[t]) > 28 and bg > .5 and ndi.distance_transform_edt(np.pad(lb[boxes[i - 1]] == i, 1)).max() > 4: continue      # a hair tip behind an arm stands against the background: not a speck of the sleeve
+                    if facets and enclosed and (t is None or share < .8 or C[c][0] > C[t][0] - 8 * LW): continue                 # a buckle or a pocket is a part, only an eye or a brow is a mark
                     if t is not None and (not enclosed or bg < .05):
                         s = boxes[i - 1]; me = lb[s] == i; cls[s][me] = t; share = share > .85; moved[s][me] |= share
                         if share and np.linalg.norm(C[t] - C[c]) > 22: detail[s][me] = 1            # an eye, a button, a print
                         lb[s][me] = 0
         out[k] = cls; det[k] = detail; orig[k] = np.where(moved, orig[k], -1)
-    out = _join_shades(out, feat, C, det); det = {k: det[k] | ((orig[k] >= 0) & (np.linalg.norm(C[orig[k]] - C[out[k]], axis=2) > 22)) for k in out}; big = lambda a: np.repeat(np.repeat(a, 2, 0), 2, 1); out, det = ({k: big(v) for k, v in d.items()} for d in (out, det))
+    if not facets: out = _join_shades(out, feat, C, det)
+    det = {k: det[k] | ((orig[k] >= 0) & (np.linalg.norm(C[orig[k]] - C[out[k]], axis=2) > 22)) for k in out}; big = lambda a: np.repeat(np.repeat(a, 2, 0), 2, 1); out, det = ({k: big(v) for k, v in d.items()} for d in (out, det))
     keep = sorted({int(c) for v in out.values() for c in np.unique(v) if c >= 0}); new = np.full(len(C) + 1, -1); new[keep] = np.arange(len(keep))
     return {k: new[v].astype(np.int8) for k, v in out.items()}, C[keep], det
 
 
 # ---------------------------------------------------------------- proportions
-def hair_classes(cls, m, t, b, pal):
+def hair_classes(cls, m, t, b, pal, facets=False):
     """classes of the hair: the one on top of the head plus its lights and shadows. Empty when the same colour is on the arms
     as well (then it is no hair but e.g. a robot shell)"""
-    h = b - t; top = cls[t:t + int(.10 * h)]; top = top[top >= 0]
+    h = b - t; top = cls[t:t + int((.04 if facets else .10) * h)]; top = top[top >= 0]                # an adult has a small head: the forehead begins soon
     if not len(top): return []
     c = int(np.bincount(top).argmax()); cols = np.where(m.any(0))[0]; w = np.ptp(cols); y0 = t + int(.2 * h)
     arm = np.concatenate([cls[y0:, cols[0]:cols[0] + int(.22 * w)].ravel(), cls[y0:, cols[-1] - int(.22 * w):cols[-1]].ravel()]); arm = arm[arm >= 0]
     on_arm = lambda k: len(arm) == 0 or (arm == k).mean() > .05
     if on_arm(c): return []
+    if facets: return [c] + [k for k in range(len(pal)) if k != c and not on_arm(k) and (top == k).mean() > .06 and np.linalg.norm(pal[k] - pal[c]) < 16 and pal[k][0] < pal[c][0] + 9]      # the facets of the hair have several colours
     ab = pal[:, 1:]; ch = np.linalg.norm(ab, axis=1); out = [c]
     for k in range(len(pal)):                                                                  # same hue, other brightness
         if k != c and not on_arm(k) and ch[c] > 8 and .3 < ch[k] / ch[c] < 1.6 and ab[k] @ ab[c] / (ch[k] * ch[c]) > .955: out.append(k)
@@ -187,6 +200,7 @@ def free_skin(views, classes, c):
     if not c['hair']: return
     for n, v in classes.items():
         s = v[::2, ::2].copy(); rows = np.where((s >= 0).sum(1) > 4)[0]; h = np.ptp(rows); y = int(rows[-1] - (c['neck'] + .01) * h); a = np.asarray(Image.fromarray(views[n]).resize(s.shape[::-1], Image.BOX)); f = lab(np.stack([ndi.median_filter(a[..., i], 5) for i in range(3)], -1))[:y]; head = s[:y]; hair = np.isin(head, c['hair']); face = (head >= 0) & ~hair; face[:max(0, y - int(.3 * h))] = 0
+        if face.any() and c.get('picture') == 'low poly': face &= head == np.bincount(head[face]).argmax()      # a grey lock or a goggle is a colour of its own here, no part of the face
         if face.sum() < 200 or hair.sum() < 200: continue
         hue, chroma = np.degrees(np.arctan2(f[..., 2], f[..., 1])), np.hypot(f[..., 1], f[..., 2]); A, B = np.median(hue[face]), np.median(hue[hair])
         H = np.median(f[hair], 0); step = np.stack([ndi.maximum_filter(f[..., i], 3) - ndi.minimum_filter(f[..., i], 3) for i in range(3)], -1).max(2)
@@ -264,6 +278,51 @@ def free_shine(views, classes, detail, c):
             if _hue(np.median(f[b][me], 0), own) < 18: detail[n][b][me] = 0
 
 
+def face_marks(views, classes, detail, palette, c):
+    """flat-coloured pictures: eyes and brows are the dark spots with skin around them. They become part of the skin and are painted from the picture (in place)"""
+    h = c['base'] - c['top']; cx = int(c['center']); y = int(c['base'] - (c['neck'] + .01) * h) // 2; big = lambda a: np.repeat(np.repeat(a, 2, 0), 2, 1)
+    f = {n: lab(np.stack([ndi.median_filter(np.asarray(Image.fromarray(views[n]).resize((SIZE // 2,) * 2, Image.BOX))[..., i], 3) for i in range(3)], -1)) for n in ('front',)}
+    box = np.s_[int(y - .3 * (1 - c['neck']) * h):y, int(cx - .06 * h) // 2:int(cx + .06 * h) // 2]; k = classes['front'][::2, ::2][box]; k = np.where(np.isin(k, c['hair']), -1, k)
+    if (k >= 0).sum() < 100: return
+    C = f['front'][box]; tones = [np.median(C[k == q], 0) for q in np.unique(k[k >= 0]) if (k == q).mean() > .08]; tones = [q for q in tones if np.linalg.norm(q[1:]) > 9 and 15 < np.degrees(np.arctan2(q[2], q[1])) < 85]
+    if not tones: return                                                                           # a robot or a mask
+    skin = max(tones, key=lambda q: q[0])
+    for n, F in f.items():
+        s, d = classes[n][::2, ::2].copy(), detail[n][::2, ::2] > 0; g = F[:y]; turn = np.abs((np.degrees(np.arctan2(g[..., 2], g[..., 1])) - np.degrees(np.arctan2(skin[2], skin[1])) + 180) % 360 - 180)
+        on = s[:y] >= 0; bare = on & (turn < 25) & (np.hypot(g[..., 1], g[..., 2]) > 9) & (g[..., 0] > .55 * skin[0]); lb, m = ndi.label(ndi.binary_opening(on & ~bare)); total = (s >= 0).sum(); small = np.isin(lb, np.where(np.bincount(lb.ravel()) < .006 * total)[0]) & (lb > 0); crown = c['top'] / 2 + .35 * (1 - c['neck']) * h / 2
+        for i, b in enumerate(ndi.find_objects(lb), 1):
+            if b[0].start < crown or b[0].stop - b[0].start > 1.2 * (b[1].stop - b[1].start): continue      # the hair line; a shadow beside the jaw
+            e = tuple(slice(max(0, q.start - 6), min(q.stop + 6, z)) for q, z in zip(b, lb.shape)); me = lb[e] == i
+            if not 12 < me.sum() < .006 * total or np.median(g[e][me][:, 0]) > .6 * skin[0]: continue
+            ring = ndi.binary_dilation(me, iterations=5) & ~ndi.binary_dilation(me, iterations=2) & ~small[e]; near = ring & bare[e]
+            if near.sum() < .7 * ring.sum(): continue
+            me = ndi.binary_dilation(me, iterations=2); s[e][me] = np.bincount(s[e][near]).argmax(); d[e][me] = 1
+        classes[n][:] = big(s); detail[n][:] = big(d)
+
+
+def hanging(classes, palette, c):
+    """flat-coloured pictures: a lit strand can have the colour of a vest further down, and a dyed one any colour. What hangs from the hair becomes a material of its own
+    (in place, returns the longer palette): c['hair'] gets the ones that look like hair, c['hang'] the others, which only move with the head"""
+    if not c['hair']: return palette
+    h = (c['base'] - c['top']) / 2; y = int(c['base'] / 2 - (c['neck'] + .01) * h); w = np.array([1, 1, 1]); own = palette[c['hair'][0]]; new = {}; hair = list(c['hair'])
+    for n, v in classes.items():
+        s = v[::2, ::2].copy(); old = s.copy()
+        for k in range(len(palette)):
+            hue = np.degrees(np.arctan2(palette[k][2], palette[k][1]))
+            if k in hair or np.linalg.norm(palette[k][1:]) > 14 and 15 < hue < 78: continue                       # skin
+            alike = np.linalg.norm((palette[k] - own) * w) < 20; lb, m = ndi.label(old == k)
+            for i, b in enumerate(ndi.find_objects(lb), 1):
+                me = lb[b] == i; size = me.sum()
+                if size < 40 or me[:max(0, y - b[0].start)].sum() < .55 * size or not alike and b[0].stop < y + .01 * h: continue
+                e = tuple(slice(max(0, q.start - 3), q.stop + 3) for q in b); a = lb[e] == i; ring = ndi.binary_dilation(a, iterations=3) & ~a
+                near = np.isin(old[e], hair) & ring; end = int(.15 * len(a)) + 6                         # a long strand touches the hair only at its upper end
+                if near.sum() < .3 * ring.sum() if alike else max(near.sum() / ring.sum(), .5 * near[:end].sum() / max(1, ring[:end].sum())) < .1: continue
+                if k not in new: new[k] = len(palette); palette = np.concatenate([palette, palette[k:k + 1]]); (c['hair'] if alike else c.setdefault('hang', [])).append(new[k])
+                s[e][a] = new[k]
+        v[:] = np.repeat(np.repeat(s, 2, 0), 2, 1)
+    return palette
+
+
 def drop_strays(classes, detail):
     """the dark line where hair lies on cloth can have the colour of the socks: a thin piece far from every solid part of its material is left open (in place)"""
     P = {}
@@ -309,13 +368,14 @@ def join_hair(classes, hair):
         v[:] = np.repeat(np.repeat(s, 2, 0), 2, 1)
 
 
-def measure(views, classes, palette):
+def measure(views, classes, palette, facets=False):
     """Joint positions from the front view. Unit = body height, y up from the sole, x from the middle of the head."""
     q, cls = views['front'], classes['front']; m0 = figure_mask(q); r = np.where(m0.sum(1) > 4)[0]; t, b = r[0], r[-1]; h = b - t; Z = SIZE
     span = np.ptp(np.where(m0.any(0))[0]) / h
-    hair = hair_classes(cls, m0, t, b, palette); m = m0.copy()
+    hair = hair_classes(cls, m0, t, b, palette, facets); m = m0.copy()
     if hair: m &= ~ndi.binary_dilation(np.isin(cls, hair), iterations=3)                  # long hair must not be taken for an arm or a neck
     hd = np.where(m0[t + int(.05 * h):t + int(.25 * h)].any(0))[0]; cx = (hd[0] + hd[-1]) / 2
+    rows = [np.where(x)[0] for x in m0[t + int(.05 * h):t + int(.25 * h)]]; mid = float(np.median([(x[0] + x[-1]) / 2 for x in rows if len(x)])); cx = mid if abs(mid - cx) > .02 * h else cx      # one shoulder or a pony tail in these rows
     xs = (np.arange(Z) - cx) / h; yy = (b - np.arange(Z)) / h
     # arm = lowest run of character pixels in every column, followed from the finger tips inwards
     low = np.full(Z, np.nan); top = np.full(Z, np.nan)
@@ -377,11 +437,44 @@ def preview(views, classes, palette, c):
     return Image.fromarray(np.concatenate([np.asarray(o)] + [mean[classes[k]] for k in VIEWS], 1))
 
 
-def prepare(image, folder):
-    """Full step 1: writes ref/*.png, classes.npz, char.json, measured.png into folder and returns (character dict, warnings)."""
-    f = Path(folder); (f / 'ref').mkdir(parents=True, exist_ok=True); views, warn = split(image); classes, pal, detail = segment(views); c, w2 = measure(views, classes, pal); join_hair(classes, c['hair']); free_skin(views, classes, c); free_ears(views, classes, detail, c); join_face(views, classes, pal, c); free_brows(classes, detail, c); free_shine(views, classes, detail, c); grow_detail(views, classes, detail, c); drop_strays(classes, detail); pal = split_off(views, classes, detail, pal, c)
+def symmetry(classes, palette, c):
+    """how alike the left and right half are at 24 heights from the chest to the top of the head (1 = the same). None for a symmetric character.
+    A pixel has a partner when the same colour, in any light, is within a hundredth of the height of its mirrored place"""
+    f = palette[:, None] - palette; same = np.linalg.norm(f * [.4, 1, 1], axis=2) < 14; reach = max(1, int(.01 * (c['base'] - c['top'])))
+    def alike(a, b):
+        out = np.zeros(a.shape, bool)
+        for u in np.unique(a[a >= 0]): out |= (a == u) & ndi.binary_dilation((b >= 0) & same[u][b], np.ones((3, 3)), iterations=reach)
+        return out
+    h = c['base'] - c['top']; cx = int(c['center']); edge = np.linspace(c['armpit'][1] - .1, .98, 25); out = np.zeros(24)
+    for i, (y0, y1) in enumerate(zip(edge[:-1], edge[1:])):
+        w = int((.2 if y0 > c['neck'] else .1) * h); s = []
+        for k in ('front', 'back'): q = classes[k][int(c['base'] - y1 * h):int(c['base'] - y0 * h)]; a, b = q[:, cx - w:cx][:, ::-1], q[:, cx + 1:cx + w + 1]; s.append((alike(a, b).sum() + alike(b, a).sum()) / max(1, (a >= 0).sum() + (b >= 0).sum()))
+        out[i] = np.mean(s)
+    return [((edge[:-1] + edge[1:]) / 2).round(4).tolist(), ndi.gaussian_filter1d(out, 1).round(3).tolist()] if out[edge[:-1] > c['neck']].mean() < .88 else None
+
+
+def level(views):
+    """A-pose and side views to the left are fine too -> (T-pose views with the side to the right, how the arms hung or None, front and back for the shape or None, side view turned, notes).
+    When the side view looks left the shape is made mirrored, from mirrored pictures, so that all three still belong together; build() turns it back"""
+    m = {k: figure_mask(v) for k, v in views.items()}; left = apose.faces_left(m['side']); hang = {k: apose.find(m[k]) for k in ('front', 'back')}; pose = hang['front']; shape = {k: views[k] for k in ('front', 'back')}; views = dict(views); note = []
+    if pose and pose['angle'] > apose.LEVEL:
+        note.append(f"A-pose, arms {pose['angle']:.0f} degrees down: they are raised to the T"); views.update({k: apose.straighten(hang[k] or pose, views[k], m[k]) for k in hang})
+    else: pose = None
+    if left: note.append('the side view looks left: the shape is made mirrored and turned back'); views['side'] = views['side'][:, ::-1].copy(); shape = {k: v[:, ::-1] for k, v in shape.items()}
+    return views, pose, shape if left or pose else None, left, note
+
+
+def prepare(image, folder, picture='smooth'):
+    """Full step 1: writes ref/*.png, classes.npz, char.json, measured.png into folder and returns (character dict, warnings).
+    picture = how the sheet is drawn: 'smooth' (soft shading) or 'low poly' (facets of one colour)."""
+    if picture not in PICTURES: raise ValueError(f'picture must be one of {tuple(PICTURES)}')
+    f = Path(folder); (f / 'ref').mkdir(parents=True, exist_ok=True); views, warn = split(image); facets = PICTURES[picture].get('facets'); views, pose, turned, left, w0 = level(views); warn += w0; classes, pal, detail = segment(views, **PICTURES[picture]); c, w2 = measure(views, classes, pal, facets); c.update(apose=pose, mirror=left, picture=picture, symmetry=symmetry(classes, pal, c)); facets or join_hair(classes, c['hair']); free_skin(views, classes, c); free_ears(views, classes, detail, c); join_face(views, classes, pal, c); free_brows(classes, detail, c); free_shine(views, classes, detail, c); grow_detail(views, classes, detail, c); pal = hanging(classes, pal, c) if facets else pal; face_marks(views, classes, detail, pal, c) if facets else drop_strays(classes, detail); pal = split_off(views, classes, detail, pal, c)
     for k, v in views.items(): Image.fromarray(v).save(f / f'ref/{k}.png')
     Image.fromarray(views['side'][:, ::-1]).save(f / 'ref/side_mirror.png')
+    for k in ('front', 'back'):                                                                       # what the shape is made from, when that is not what the painter uses
+        p = f / f'ref/shape_{k}.png'
+        if turned: Image.fromarray(turned[k]).save(p)
+        else: p.unlink(missing_ok=True)
     np.savez_compressed(f / 'classes.npz', palette=pal, **classes, **{'detail_' + k: v for k, v in detail.items()}); json.dump(c, open(f / 'char.json', 'w'), indent=1)
     p = preview(views, classes, pal, c); p.resize((p.width // 2, p.height // 2), Image.LANCZOS).save(f / 'measured.png'); return c, warn + w2
 
@@ -390,6 +483,6 @@ def cutouts(folder, background=255, size=1024, pad=1.1):
     """front, side, back and mirrored side of a prepared folder, cut out, centred on a square"""
     out = []
     for k in ('front', 'side', 'back', 'side_mirror'):
-        a = np.asarray(Image.open(Path(folder) / f'ref/{k}.png').convert('RGB')); m = figure_mask(a); r, c = np.where(m.any(1))[0], np.where(m.any(0))[0]; s = int(max(np.ptp(r), np.ptp(c)) * pad); y, x = (r[0] + r[-1] - s) // 2, (c[0] + c[-1] - s) // 2
+        p = Path(folder) / f'ref/shape_{k}.png'; a = np.asarray(Image.open(p if p.exists() else Path(folder) / f'ref/{k}.png').convert('RGB')); m = figure_mask(a); r, c = np.where(m.any(1))[0], np.where(m.any(0))[0]; s = int(max(np.ptp(r), np.ptp(c)) * pad); y, x = (r[0] + r[-1] - s) // 2, (c[0] + c[-1] - s) // 2
         soft = Image.fromarray((ndi.gaussian_filter(ndi.binary_erosion(m).astype('f4'), .8) * 255).astype(np.uint8)); box = (x, y, x + s, y + s); im = Image.new('RGB', a.shape[1::-1], (background,) * 3); im.paste(Image.fromarray(a), mask=soft); sq = Image.new('RGB', (s, s), (background,) * 3); sq.paste(im, (-x, -y)); out.append(sq.resize((size, size), Image.LANCZOS))
     return out

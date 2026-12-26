@@ -8,6 +8,7 @@ from scipy.sparse import coo_matrix, diags
 from scipy.sparse.linalg import cg
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
+from .apose import lower_arms
 from .util import smooth, blur, lab
 from .sheet import figure_mask, SIZE
 
@@ -39,7 +40,7 @@ class Painter:
             if k: near = ndi.minimum(far, l, np.arange(k + 1)) < 8; near[0] = False; y = np.arange(len(l))[:, None]; top = np.where((classes[n] >= 0).any(1))[0]; detail[n] = (detail[n] > 0) & ~(near[l] & (y < top[-1] - c['neck'] * np.ptp(top)))
         self.detail = detail
         self.c, self.rig, self.classes = c, rig, classes; self.k = rig.k; self.img = {n: views[n].astype(float) for n in views}; self.ncls = max(int(v.max()) for v in classes.values()) + 1
-        self.fg = {n: figure_mask(views[n]) for n in views}; self.inner = {n: ndi.binary_erosion(m, iterations=5) for n, m in self.fg.items()}; am = rig.arm(hp); self.hp, self.am = hp, am
+        self.fg = {n: figure_mask(views[n]) for n in views}; self.inner = {n: ndi.binary_erosion(m, iterations=5) for n, m in self.fg.items()}; am = rig.arm(hp); self.hp, self.hn, self.am = hp, hn, am
         self.frame = {}
         for n, m in self.fg.items():
             r = np.where(m.sum(1) > 4)[0]; h = r[-1] - r[0]; hd = np.where(m[r[0] + int(.05 * h):r[0] + int(.25 * h)].any(0))[0]; self.frame[n] = (r[-1], h, (hd[0] + hd[-1]) / 2)
@@ -78,7 +79,7 @@ class Painter:
             for q in ((self.hp, self.hp[~self.am]) if axis == 0 else (self.hp[~self.am],) * 2):
                 d = np.full((G + 1, G), -9.); np.maximum.at(d, self._grid(q, axis, sg), q @ np.array(vd, float)); D.append(blur(ndi.grey_closing(d, 5), .7))
             self.dep.append(D)
-        K = np.zeros((G + 1, G), bool); K[self._grid(self.hp[self.am], 2, 1)] = 1; self.hidden = blur(ndi.binary_dilation(ndi.binary_closing(K, iterations=4), iterations=10).astype(float), 6)      # the arm points at the camera in the side view
+        K = np.zeros((G + 1, G), bool); q = self.hp[self.am]; K[self._grid(q if not self.c.get('apose') else lower_arms(self.c['apose'], q), 2, 1)] = 1; self.hidden = blur(ndi.binary_dilation(ndi.binary_closing(K, iterations=4), iterations=10).astype(float), 6)      # the arm points at the camera in the side view, or hangs in front of the body
 
     def _mask_arm(self):
         """side picture: the pixels of the arm itself say nothing about the body behind it"""
@@ -122,7 +123,7 @@ class Painter:
                 side = np.abs(n[:, 2]) < .55; use = (hid > .5) & side; col = np.where(use, wc, col); w = np.where(use, wt, w)
                 row, col = np.where(arm, ar, row), np.where(arm, ac, col); f = fr if sg > 0 else 1 - fr; w = np.where(arm, f * np.where(f > .5, vis, 1) + 1e-3, w)
             else:
-                row, col = self._pix(nm, z * s_ + o_, y); w = w * (1 - self.hidden[g]); w = np.where(arm, 0, w)
+                row, col = self._pix(nm, z * s_ + o_, y); w = w * (1 - self.hidden[g]); w = np.where(arm, 0, w); w = w if not self.c.get('symmetry') else w * np.where((x > 0) == bool(self.c['mirror']), 1, smooth(.8, .96, np.interp(y, *self.c['symmetry'])))      # the side picture shows one side only: on the other one it counts where the character looks the same left and right
             out.append((nm, row, col, w + 2e-3 * np.clip(.5 + cos / 2, 0, 1) ** 2 * (1 if axis == 0 else ~arm)))
         return out, arm, np.abs(v)
 
@@ -133,12 +134,27 @@ class Painter:
         g = np.round((p - p.min(0)) / size).astype(int) + 4; sh = g.max(0) + 5; at = np.ravel_multi_index(g.T, sh); f = lambda w: ndi.gaussian_filter(np.bincount(at, w, np.prod(sh)).reshape(sh).astype('f4'), 1.5, truncate=2)
         k = f(None); s = np.sqrt(sum(f(n[:, i]) ** 2 for i in range(3))); return (1 - s / np.maximum(k, 1e-6))[tuple(g.T)]
 
+    def _borders(self, name):
+        """where two materials meet. The light and the dark facets of one material do not count"""
+        m = self.classes[name]; f = np.array([np.median(np.concatenate([lab(self.img[k][self.classes[k] == c][::7]) for k in self.classes if (self.classes[k] == c).sum() > 7] or [np.full((1, 3), 1e3)]), 0) for c in range(self.ncls)]) * [.4, 1, 1]
+        apart = np.linalg.norm(f[:, None] - f, axis=2) > 13; apart = np.pad(apart, (0, 1), constant_values=True); apart[-1, -1] = False; e = np.zeros(m.shape, bool)
+        for a, b, x, y in ((m[1:], m[:-1], e[1:], e[:-1]), (m[:, 1:], m[:, :-1], e[:, 1:], e[:, :-1])): d = apart[a, b]; x |= d; y |= d
+        return e
+
+    def _jaw(self, p, n, pr):
+        """a strand beside the face hides the cheek and the jaw in the side picture: what the front picture shows as skin is not hair (weights of the side pictures there: 0)"""
+        q = self.c['hair'] + self.c.get('hang', []); at = lambda a: self.classes[a[0]][tuple(np.clip(np.round(t).astype(int), 0, s - 1) for t, s in zip(a[1:3], self.classes[a[0]].shape))]; head = p[:, 1] > self.rig.neck
+        if not q or not head.any(): return pr
+        m = self.classes['front']; deep = ndi.distance_transform_edt((m >= 0) & ~np.isin(m, q))[tuple(np.clip(np.round(t).astype(int), 0, s - 1) for t, s in zip(pr[0][1:3], m.shape))] / self.frame['front'][1]      # the strand on the mesh can be a little beside the one in the picture
+        f = at(pr[0]); face = ((deep > .012) | (n[:, 1] < -.35) & (deep > .003)) & (p[:, 1] > self.rig.neck - .06) & (p[:, 2] > np.median(p[head, 2])) & (f >= 0) & ~np.isin(f, q)
+        return [a if a[0] != 'side' else (*a[:3], np.where(face & np.isin(at(a), q), 0, a[3])) for a in pr]
+
     def _labels(self, p, n, T):
-        pr, arm, v = self.project(p, n); W = np.stack([a[3] for a in pr], 1); best = W.argmax(1); rough = self._rough(p, n); lb = np.full(len(p), -1); far = {}; lim = {}; near = {nm: ndi.binary_dilation(d, iterations=9) for nm, d in self.detail.items()}; keep, clear, deep = np.zeros((3, len(p)), bool)
+        facets = self.c.get('picture') == 'low poly'; pr, arm, v = self.project(p, n); pr = self._jaw(p, n, pr) if facets else pr; W = np.stack([a[3] for a in pr], 1); best = W.argmax(1); rough = self._rough(p, n); lb = np.full(len(p), -1); far = {}; lim = {}; near = {nm: ndi.binary_dilation(d, iterations=9) for nm, d in self.detail.items()}; keep, clear, deep = np.zeros((3, len(p)), bool)
         for nm, m in self.classes.items():
-            e = ndi.maximum_filter(m, 3) != ndi.minimum_filter(m, 3); far[nm] = ndi.distance_transform_edt(~e); lim[nm] = np.clip(.5 * ndi.maximum_filter(far[nm][::4, ::4], 13).repeat(4, 0).repeat(4, 1)[:m.shape[0], :m.shape[1]], 5, 26)
+            e = self._borders(nm) if facets else ndi.maximum_filter(m, 3) != ndi.minimum_filter(m, 3); far[nm] = ndi.distance_transform_edt(~e); lim[nm] = np.clip(.5 * ndi.maximum_filter(far[nm][::4, ::4], 13).repeat(4, 0).repeat(4, 1)[:m.shape[0], :m.shape[1]] * (.7 if facets else 1), *((2, 14) if facets else (5, 26)))      # flat colours have sharp borders: a narrow trim counts too
         for j, (nm, r, c, w) in enumerate(pr):
-            i = np.where((best == j) & (w > .22))[0]; ri, ci = (np.clip(np.round(t[i]).astype(int), 0, m_ - 1) for t, m_ in zip((r, c), self.classes[nm].shape)); ok = (far[nm][ri, ci] > np.where((rough[i] < .012) & (w[i] > .5), 4, lim[nm][ri, ci])) & ~(arm[i] & (v[i] > .78)); dt = near[nm][ri, ci] & (self.classes[nm][ri, ci] >= 0) & (w[i] > .3); keep[i[dt & (nm != 'side')]] = 1; deep[i[(far[nm][ri, ci] > .02 * self.frame[nm][1]) & (w[i] > .6)]] = 1; ok |= dt; lb[i[ok]] = self.classes[nm][ri, ci][ok]; clear[i[ok & (w[i] > .6)]] = 1
+            i = np.where((best == j) & (w > .22))[0]; ri, ci = (np.clip(np.round(t[i]).astype(int), 0, m_ - 1) for t, m_ in zip((r, c), self.classes[nm].shape)); ok = (far[nm][ri, ci] > np.where((rough[i] < .012) & (w[i] > .5), 2 if facets else 4, lim[nm][ri, ci])) & ~(arm[i] & (v[i] > .78)); dt = near[nm][ri, ci] & (self.classes[nm][ri, ci] >= 0) & (w[i] > .3); keep[i[dt & (nm != 'side')]] = 1; deep[i[(far[nm][ri, ci] > .02 * self.frame[nm][1]) & (w[i] > .6)]] = 1; ok |= dt; lb[i[ok]] = self.classes[nm][ri, ci][ok]; clear[i[ok & (w[i] > .6)]] = 1
         F = np.c_[p / .015, T / 9, n * .6].astype('f4')
         isle, dark = np.zeros((2, len(p)), bool)
         for step in range(2):
@@ -170,7 +186,7 @@ class Painter:
                 q = ((p - p.min(0)) / .005 + 5).T; sh = np.ceil(q.max(1)).astype(int) + 6; vote = np.zeros((self.ncls, len(p)), 'f4'); at = np.round(q).astype(int)      # straighten the borders, more so where no picture shows them
                 field = lambda m, w: ndi.map_coordinates(ndi.gaussian_filter(np.bincount(np.ravel_multi_index(at[:, m], sh), minlength=np.prod(sh)).reshape(sh).astype('f4'), w, truncate=3), q, order=1); every = np.ones(len(p), bool); near, wide = field(every, 1.8), field(every, 3.2); h = smooth(.3, .7, field(dark, 1.8) / np.maximum(near, 1e-6))
                 for c in range(self.ncls): m = new == c; vote[c] = field(m, 1.8) / np.maximum(near, 1e-6) * (1 - h) + field(m, 3.2) / np.maximum(wide, 1e-6) * h
-                size, piece = self._pieces(p, new); left = np.bincount(piece, vote.argmax(0) == new, len(size)) / np.maximum(size, 1); lost = (piece < len(size) - 1) & (left[piece] < .7) & (size[piece] > .0015 * len(p))
+                size, piece = self._pieces(p, new); left = np.bincount(piece, vote.argmax(0) == new, len(size)) / np.maximum(size, 1); lost = (piece < len(size) - 1) & (left[piece] < .7) & (size[piece] > (.0003 if facets else .0015) * len(p))
                 if lost.any():                                                                          # a thin strip, such as the hem of a skirt, would be smoothed away: straighten it only a little
                     fine = field(every, 1.); u = smooth(.05, .3, field(lost, 1.8) / np.maximum(near, 1e-6))
                     for c in range(self.ncls): vote[c] = vote[c] * (1 - u) + field(new == c, 1.) / np.maximum(fine, 1e-6) * u
@@ -181,7 +197,9 @@ class Painter:
             size, piece = self._pieces(p, new); loose = (piece < len(size) - 1) & (size[piece] < .02 * np.bincount(new, minlength=self.ncls)[new]) & open_all      # along the surface: the jaw and a hood just below it are not one piece
             for c in range(self.ncls):
                 m = new == c
-                if m.any(): vox = np.zeros(sh, bool); vox[tuple(g[m].T)] = 1; l, k = ndi.label(vox, np.ones((3, 3, 3))); size = np.bincount(l.ravel()); at = l[tuple(g[m].T)]; shown = np.bincount(at, ~dark[m], len(size)); crumb = (size[at] < .02 * size[1:].sum()) & open_all[m] | loose[m]; small = np.where(m)[0][(size[at] < 25) | crumb | ((shown[at] < 4) & (size[at] < 900))]; small = small[~clear[small] | (open_all & ~keep)[small]]; lb[small] = -1; isle[small] = 1
+                if m.any(): vox = np.zeros(sh, bool); vox[tuple(g[m].T)] = 1; l, k = ndi.label(vox, np.ones((3, 3, 3))); size = np.bincount(l.ravel()); at = l[tuple(g[m].T)]; shown = np.bincount(at, ~dark[m], len(size)); crumb = (size[at] < .02 * size[1:].sum()) & open_all[m] | loose[m]; guess = (shown[at] < 4) & (size[at] < 900)
+                if m.any() and facets and mean[c, 0] < 1e4: tone = np.stack([ndi.median(T[m][:, q], at, np.arange(len(size))) for q in range(3)], 1); guess &= (np.linalg.norm((tone - mean[c]) * [.6, 1, 1], axis=1) > 14)[at] | (np.bincount(at, p[m, 1], len(size)) / np.maximum(size, 1) > .4 * self.rig.neck + .6)[at]      # no picture shows this trim clearly, but the texture has its colour there. On top of the head it has skin where hair should be
+                if m.any(): small = np.where(m)[0][(size[at] < 25) | crumb | guess]; small = small[~clear[small] | (open_all & ~keep)[small]]; lb[small] = -1; isle[small] = 1
         return lb
 
     def _pieces(self, p, lb):
@@ -215,7 +233,7 @@ class Painter:
         """0..1 per point: hair that belongs to the head although it hangs lower"""
         if not self.c['hair']: return np.zeros(len(p))
         if not hasattr(self, '_h'):
-            m = np.isin(self.label, self.c['hair']) & ~(self.am & (np.abs(self.hp[:, 0]) > self.rig.J['elb'][0])); g = np.round((self.hp - self.hp.min(0)) / .008).astype(int); vox = np.zeros(g.max(0) + 1, bool); vox[tuple(g[m].T)] = 1; l, _ = ndi.label(vox, np.ones((3, 3, 3)))
+            m = np.isin(self.label, self.c['hair'] + self.c.get('hang', [])) & ~(self.am & (np.abs(self.hp[:, 0]) > self.rig.J['elb'][0])); g = np.round((self.hp - self.hp.min(0)) / .008).astype(int); vox = np.zeros(g.max(0) + 1, bool); vox[tuple(g[m].T)] = 1; l, _ = ndi.label(vox, np.ones((3, 3, 3)))
             top = np.unique(l[tuple(g[m & (self.hp[:, 1] > .85)].T)]); self._h = m & np.isin(l[tuple(g.T)], top[top > 0]); self._t = cKDTree(self.hp)
         _, j = self._t.query(p, k=8, workers=4); return self._h[j].mean(1)
 

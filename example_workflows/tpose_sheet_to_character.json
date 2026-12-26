@@ -50,7 +50,7 @@
    ],
    "size": [
     320,
-    104
+    130
    ],
    "flags": {},
    "order": 2,
@@ -94,7 +94,8 @@
     "Node name for S&R": "TPoseSheet"
    },
    "widgets_values": [
-    "character"
+    "character",
+    "smooth"
    ]
   },
   {
@@ -2498,7 +2499,7 @@
  "groups": [
   {
    "id": 1,
-   "title": "1. T-pose sheet: front, side, back on white. Stops here when it is not a T-pose",
+   "title": "1. T-pose sheet: front, side, back on white. Stops here when the picture cannot be used",
    "bounding": [
     -40,
     -40,

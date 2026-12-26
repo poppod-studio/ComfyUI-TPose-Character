@@ -1257,12 +1257,29 @@
       "multiline": false
      }
     ]
+   },
+   "optional": {
+    "picture": [
+     "COMBO",
+     {
+      "default": "smooth",
+      "tooltip": "How the sheet is drawn. smooth: soft shading, right for most pictures. low poly: visible facets of one colour each.",
+      "multiselect": false,
+      "options": [
+       "smooth",
+       "low poly"
+      ]
+     }
+    ]
    }
   },
   "input_order": {
    "required": [
     "image",
     "name"
+   ],
+   "optional": [
+    "picture"
    ]
   },
   "is_input_list": false,
@@ -1289,7 +1306,7 @@
   "output_matchtypes": null,
   "name": "TPoseSheet",
   "display_name": "T-Pose Sheet (split + check)",
-  "description": "Splits one picture with front, side and back view (white background, T-pose) and measures the joints. Stops with an explanation when it is not a T-pose.",
+  "description": "Splits one picture with front, side and back view (white background, T-pose or A-pose) and measures the joints. Stops with an explanation when the picture cannot be used.",
   "python_module": "custom_nodes.ComfyUI-TPose-Character",
   "category": "3d/character",
   "output_node": false,
