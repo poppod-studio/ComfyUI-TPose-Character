@@ -1,0 +1,20 @@
+[project]
+name = "comfyui-tpose-character"
+description = "One T-pose sheet (front, side, back) to a rigged, animated game character: GLB, 16-direction sprites and a playable three.js zip."
+version = "0.1.0"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "pillow", "xatlas", "fast_simplification"]
+
+[project.urls]
+Repository = "https://github.com/poppod-studio/ComfyUI-TPose-Character"
+
+[tool.comfy]
+PublisherId = ""
+DisplayName = "T-Pose Sheet to Game Character"
+Icon = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
+filterwarnings = ["error::DeprecationWarning:tpose_character", "error:In future, it will be an error:DeprecationWarning"]

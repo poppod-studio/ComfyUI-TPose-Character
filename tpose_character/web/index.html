@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Character playground</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#bfdde6;color:#2b2016;font:15px/1.5 "Noto Sans Thai","Sukhumvit Set","Leelawadee UI",Thonburi,Tahoma,sans-serif}
+#view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#view:active{cursor:grabbing}
+#load{position:fixed;inset:0;display:grid;place-items:center;background:#bfdde6;padding:24px;text-align:center}
+#panel{position:fixed;left:max(12px,env(safe-area-inset-left));top:max(12px,env(safe-area-inset-top));width:236px;background:#fbf5e8;border-radius:8px;padding:10px 12px;box-shadow:0 2px 10px #2b201633}
+#panel summary{cursor:pointer;font-weight:600;font-variant-numeric:tabular-nums}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px}
+.seg{display:flex;border:1px solid #8a3227;border-radius:6px;overflow:hidden}
+.seg button{border:0;background:none;color:#8a3227;padding:5px 14px;font:inherit;cursor:pointer}
+.seg button[aria-pressed=true]{background:#8a3227;color:#fff}
+#panel .mode{margin-top:10px}.mode button{flex:1}
+.poly button{padding:5px 8px;white-space:nowrap}#polyInfo{margin-top:6px;font-size:13px;text-align:right}
+label.row{cursor:pointer}input{width:18px;height:18px;accent-color:#8a3227}
+dl{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;margin:12px 0 0;padding-top:10px;border-top:1px solid #dccfb4;font-size:14px}
+dt{font-weight:600}dd{margin:0}
+:focus-visible{outline:3px solid #1769ff;outline-offset:2px}
+.touch{display:none}
+@media (pointer:coarse){.touch{display:block}.keys{display:none}}
+#stick{position:fixed;left:calc(20px + env(safe-area-inset-left));bottom:calc(24px + env(safe-area-inset-bottom));width:124px;height:124px;border-radius:50%;background:#fbf5e899;touch-action:none}
+#nub{position:absolute;left:37px;top:37px;width:50px;height:50px;border-radius:50%;background:#8a3227}
+#acts{position:fixed;right:calc(16px + env(safe-area-inset-right));bottom:calc(24px + env(safe-area-inset-bottom))}
+#acts button{display:block;width:92px;height:48px;margin-top:10px;border:0;border-radius:8px;background:#fbf5e8;color:#2b2016;font:600 15px inherit;font-family:inherit;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#acts button[aria-pressed=true]{background:#8a3227;color:#fff}
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="3D scene, drag to turn the camera"></canvas>
+<details id="panel" open>
+  <summary id="stat" data-th="กำลังเริ่ม">Starting</summary>
+  <div class="seg mode" role="group" aria-label="How the character is shown"><button id="m_sprite">Sprite</button><button id="m_3d">3D</button><button id="m_both" data-th="คู่กัน">Both</button></div>
+  <div id="spriteOpts">
+  <div class="row"><span data-th="จำนวนทิศ">Directions</span><span class="seg"><button id="d8">8</button><button id="d16">16</button></span></div>
+  <label class="row"><span data-th="ไล่ภาพระหว่างทิศ">Blend directions</span><input type="checkbox" id="oBlend"></label>
+  </div>
+  <div class="row"><span id="polyL">Polygon</span><span class="seg poly" role="group" aria-labelledby="polyL"><button id="p_off" data-th="ปิด">Off</button><button id="p_lines" data-th="ทับสี">Lines</button><button id="p_clay" data-th="ไม่มีสี">Clay</button></span></div>
+  <div id="polyInfo" hidden></div>
+  <label class="row"><span data-th="โชว์ capsule และกรอบภาพ">Show capsule and card</span><input type="checkbox" id="oCol"></label>
+  <dl class="keys"><dt>T</dt><dd data-th="สลับ Sprite / 3D / คู่กัน">Sprite / 3D / both</dd><dt>P</dt><dd data-th="เปิด / ปิด polygon">polygon view</dd><dt>W A S D</dt><dd data-th="เดิน">walk</dd><dt>Shift</dt><dd data-th="วิ่ง">Run</dd><dt>Space</dt><dd data-th="กระโดด">Jump</dd><dt>C</dt><dd data-th="นั่ง / ลุก">sit / stand</dd><dt data-th="ลากเมาส์">Drag</dt><dd data-th="หมุนกล้อง">turn camera</dd><dt data-th="ล้อเมาส์">Wheel</dt><dd data-th="ซูม">zoom</dd></dl>
+</details>
+<div class="touch" id="stick" aria-label="Walk stick"><div id="nub"></div></div>
+<div class="touch" id="acts"><button id="bRun" aria-pressed="false" data-th="วิ่ง">Run</button><button id="bSit" data-th="นั่ง">Sit</button><button id="bJump" data-th="กระโดด">Jump</button></div>
+<div id="load" data-th="กำลังโหลดตัวละคร…">Loading the character…</div>
+<script src="config.js"></script>
+<script src="character.js"></script>
+<script src="character-3d.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
