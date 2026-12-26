@@ -53,6 +53,9 @@ def split(image):
     parts = sorted(((ndi.find_objects(((lb == i) & fg).astype(int))[0], i) for i in big), key=lambda s: s[0][1].start)
     hs = [s[0].stop - s[0].start for s, _ in parts]; H = max(hs); warn = []
     if min(hs) / H < .97: warn.append(f'the 3 figures differ in height: {hs} px')
+    ws = [s[1].stop - s[1].start for s, _ in parts]; edge = np.concatenate([a[:4].reshape(-1, 3), a[-4:].reshape(-1, 3), a[:, :4].reshape(-1, 3), a[:, -4:].reshape(-1, 3)])
+    if ws[1] > max(.62 * ws[0], .5 * hs[1]): warn.append('the middle figure is wide for a side view: it must be a strict profile, with the near arm pointing at the camera')
+    if np.percentile(edge.min(1), 20) < 244: warn.append('the background is not pure white: a rim of it can stay around the character')
     S = int(max(H * 1.12, 1.06 * max(s[1].stop - s[1].start for s, _ in parts))); out = {}
     for name, (s, li) in zip(VIEWS, parts):
         y0 = s[0].stop + int(H * .06) - S; x0 = (s[1].start + s[1].stop) // 2 - S // 2
@@ -278,42 +281,64 @@ def free_shine(views, classes, detail, c):
             if _hue(np.median(f[b][me], 0), own) < 18: detail[n][b][me] = 0
 
 
+def _skin_hue(q, chroma):
+    """Lab colour between pink and yellow: skin, light or dark. Blond hair is yellower"""
+    return np.linalg.norm(q[1:]) > chroma and 15 < np.degrees(np.arctan2(q[2], q[1])) < 78
+
+
+def own_hair(views, classes, palette):
+    """flat-coloured pictures: hair of the same colour as the gloves or sleeves becomes a material of its own (in place, returns the longer palette).
+    Only above a face with skin: the head of a robot is one with its arms"""
+    v = classes['front']; m = figure_mask(views['front']); r = np.where(m.sum(1) > 4)[0]; t, h = r[0], np.ptp(r); top = v[t:t + int(.04 * h)]; top = top[top >= 0]
+    if not len(top) or hair_classes(v, m, t, r[-1], palette, True): return palette
+    k = int(np.bincount(top).argmax()); x = np.where(m[t + int(.05 * h):t + int(.2 * h)].any(0))[0]; cx = (x[0] + x[-1]) // 2; face = v[t + int(.05 * h):t + int(.2 * h), cx - int(.05 * h):cx + int(.05 * h)]
+    if np.isin(face, [i for i, q in enumerate(palette) if i != k and _skin_hue(q / [LW, 1, 1], 9)]).mean() < .25: return palette
+    found = {}
+    for n, c in classes.items():
+        s = c[::2, ::2]; lb, _ = ndi.label(s == k); y = np.where((s >= 0).sum(1) > 2)[0][0]; at = np.unique(lb[y:y + int(.06 * h)]); a = np.isin(lb, at[at > 0]); found[n] = a
+        if a[y + int(.175 * h):].sum() > .6 * a.sum(): return palette                              # it runs into the clothes
+    for n, a in found.items(): classes[n][np.repeat(np.repeat(a, 2, 0), 2, 1)] = len(palette)
+    return np.concatenate([palette, palette[k:k + 1]])
+
+
 def face_marks(views, classes, detail, palette, c):
     """flat-coloured pictures: eyes and brows are the dark spots with skin around them. They become part of the skin and are painted from the picture (in place)"""
     h = c['base'] - c['top']; cx = int(c['center']); y = int(c['base'] - (c['neck'] + .01) * h) // 2; big = lambda a: np.repeat(np.repeat(a, 2, 0), 2, 1)
     f = {n: lab(np.stack([ndi.median_filter(np.asarray(Image.fromarray(views[n]).resize((SIZE // 2,) * 2, Image.BOX))[..., i], 3) for i in range(3)], -1)) for n in ('front',)}
     box = np.s_[int(y - .3 * (1 - c['neck']) * h):y, int(cx - .06 * h) // 2:int(cx + .06 * h) // 2]; k = classes['front'][::2, ::2][box]; k = np.where(np.isin(k, c['hair']), -1, k)
     if (k >= 0).sum() < 100: return
-    C = f['front'][box]; tones = [np.median(C[k == q], 0) for q in np.unique(k[k >= 0]) if (k == q).mean() > .08]; tones = [q for q in tones if np.linalg.norm(q[1:]) > 9 and 15 < np.degrees(np.arctan2(q[2], q[1])) < 85]
+    C = f['front'][box]; tones = [((k == q).sum(), np.median(C[k == q], 0)) for q in np.unique(k[k >= 0]) if (k == q).mean() > .08]; tones = [(m, q) for m, q in tones if _skin_hue(q, 9)]; tones = [q for m, q in tones if m > .3 * max(m for m, _ in tones)]      # not a lock of blond hair beside the face
     if not tones: return                                                                           # a robot or a mask
     skin = max(tones, key=lambda q: q[0])
     for n, F in f.items():
         s, d = classes[n][::2, ::2].copy(), detail[n][::2, ::2] > 0; g = F[:y]; turn = np.abs((np.degrees(np.arctan2(g[..., 2], g[..., 1])) - np.degrees(np.arctan2(skin[2], skin[1])) + 180) % 360 - 180)
-        on = s[:y] >= 0; bare = on & (turn < 25) & (np.hypot(g[..., 1], g[..., 2]) > 9) & (g[..., 0] > .55 * skin[0]); lb, m = ndi.label(ndi.binary_opening(on & ~bare)); total = (s >= 0).sum(); small = np.isin(lb, np.where(np.bincount(lb.ravel()) < .006 * total)[0]) & (lb > 0); crown = c['top'] / 2 + .35 * (1 - c['neck']) * h / 2
+        on = s[:y] >= 0; bare = on & (turn < 25) & (np.hypot(g[..., 1], g[..., 2]) > 9) & (g[..., 0] > .55 * skin[0]); lb, m = ndi.label(ndi.binary_opening(on & ~bare)); total = (s >= 0).sum(); small = np.isin(lb, np.where(np.bincount(lb.ravel()) < .006 * total)[0]) & (lb > 0); crown = c['top'] / 2 + .35 * (1 - c['neck']) * h / 2; found = []
         for i, b in enumerate(ndi.find_objects(lb), 1):
             if b[0].start < crown or b[0].stop - b[0].start > 1.2 * (b[1].stop - b[1].start): continue      # the hair line; a shadow beside the jaw
             e = tuple(slice(max(0, q.start - 6), min(q.stop + 6, z)) for q, z in zip(b, lb.shape)); me = lb[e] == i
             if not 12 < me.sum() < .006 * total or np.median(g[e][me][:, 0]) > .6 * skin[0]: continue
             ring = ndi.binary_dilation(me, iterations=5) & ~ndi.binary_dilation(me, iterations=2) & ~small[e]; near = ring & bare[e]
             if near.sum() < .7 * ring.sum(): continue
-            me = ndi.binary_dilation(me, iterations=2); s[e][me] = np.bincount(s[e][near]).argmax(); d[e][me] = 1
+            found.append((e, ndi.binary_dilation(me, iterations=2), np.bincount(s[e][near]).argmax()))
+        if len(found) + d[box][:, d[box].shape[1] // 8:-d[box].shape[1] // 8].any() < 2: continue           # one brow above goggles does not make a bare face
+        for e, me, q in found: s[e][me] = q; d[e][me] = 1
         classes[n][:] = big(s); detail[n][:] = big(d)
 
 
-def hanging(classes, palette, c):
+def hanging(views, classes, palette, c):
     """flat-coloured pictures: a lit strand can have the colour of a vest further down, and a dyed one any colour. What hangs from the hair becomes a material of its own
     (in place, returns the longer palette): c['hair'] gets the ones that look like hair, c['hang'] the others, which only move with the head"""
     if not c['hair']: return palette
     h = (c['base'] - c['top']) / 2; y = int(c['base'] / 2 - (c['neck'] + .01) * h); w = np.array([1, 1, 1]); own = palette[c['hair'][0]]; new = {}; hair = list(c['hair'])
     for n, v in classes.items():
-        s = v[::2, ::2].copy(); old = s.copy()
+        s = v[::2, ::2].copy(); old = s.copy(); f = lab(np.asarray(Image.fromarray(views[n]).resize(s.shape[::-1], Image.BOX)))
         for k in range(len(palette)):
-            hue = np.degrees(np.arctan2(palette[k][2], palette[k][1]))
-            if k in hair or np.linalg.norm(palette[k][1:]) > 14 and 15 < hue < 78: continue                       # skin
+            if k in hair: continue
             alike = np.linalg.norm((palette[k] - own) * w) < 20; lb, m = ndi.label(old == k)
             for i, b in enumerate(ndi.find_objects(lb), 1):
                 me = lb[b] == i; size = me.sum()
                 if size < 40 or me[:max(0, y - b[0].start)].sum() < .55 * size or not alike and b[0].stop < y + .01 * h: continue
+                if _skin_hue(np.median(f[b][me], 0), 14): continue                                     # its own colour: the class can be a mixture of a blond lock and light skin
                 e = tuple(slice(max(0, q.start - 3), q.stop + 3) for q in b); a = lb[e] == i; ring = ndi.binary_dilation(a, iterations=3) & ~a
                 near = np.isin(old[e], hair) & ring; end = int(.15 * len(a)) + 6                         # a long strand touches the hair only at its upper end
                 if near.sum() < .3 * ring.sum() if alike else max(near.sum() / ring.sum(), .5 * near[:end].sum() / max(1, ring[:end].sum())) < .1: continue
@@ -468,7 +493,7 @@ def prepare(image, folder, picture='smooth'):
     """Full step 1: writes ref/*.png, classes.npz, char.json, measured.png into folder and returns (character dict, warnings).
     picture = how the sheet is drawn: 'smooth' (soft shading) or 'low poly' (facets of one colour)."""
     if picture not in PICTURES: raise ValueError(f'picture must be one of {tuple(PICTURES)}')
-    f = Path(folder); (f / 'ref').mkdir(parents=True, exist_ok=True); views, warn = split(image); facets = PICTURES[picture].get('facets'); views, pose, turned, left, w0 = level(views); warn += w0; classes, pal, detail = segment(views, **PICTURES[picture]); c, w2 = measure(views, classes, pal, facets); c.update(apose=pose, mirror=left, picture=picture, symmetry=symmetry(classes, pal, c)); facets or join_hair(classes, c['hair']); free_skin(views, classes, c); free_ears(views, classes, detail, c); join_face(views, classes, pal, c); free_brows(classes, detail, c); free_shine(views, classes, detail, c); grow_detail(views, classes, detail, c); pal = hanging(classes, pal, c) if facets else pal; face_marks(views, classes, detail, pal, c) if facets else drop_strays(classes, detail); pal = split_off(views, classes, detail, pal, c)
+    f = Path(folder); (f / 'ref').mkdir(parents=True, exist_ok=True); views, warn = split(image); facets = PICTURES[picture].get('facets'); views, pose, turned, left, w0 = level(views); warn += w0; classes, pal, detail = segment(views, **PICTURES[picture]); pal = own_hair(views, classes, pal) if facets else pal; c, w2 = measure(views, classes, pal, facets); c.update(apose=pose, mirror=left, picture=picture, symmetry=symmetry(classes, pal, c)); facets or join_hair(classes, c['hair']); free_skin(views, classes, c); free_ears(views, classes, detail, c); join_face(views, classes, pal, c); free_brows(classes, detail, c); free_shine(views, classes, detail, c); grow_detail(views, classes, detail, c); pal = hanging(views, classes, pal, c) if facets else pal; face_marks(views, classes, detail, pal, c) if facets else drop_strays(classes, detail); pal = split_off(views, classes, detail, pal, c)
     for k, v in views.items(): Image.fromarray(v).save(f / f'ref/{k}.png')
     Image.fromarray(views['side'][:, ::-1]).save(f / 'ref/side_mirror.png')
     for k in ('front', 'back'):                                                                       # what the shape is made from, when that is not what the painter uses

@@ -22,7 +22,9 @@ The nodes check the picture first and stop with an explanation if it cannot work
 - The side view may look to the right or to the left. Right is tested more
 - Best results: even light, no props in the hands, long hair **not** lying on the arms
 
-A prompt that works well with image generators is in [docs/picture.md](docs/picture.md).
+![what the picture must look like](docs/images/sheet_guide.jpg)
+
+**[Prompts to copy, eight examples with their results, and the most common mistakes](docs/picture.md)**
 
 ## Install
 
@@ -59,7 +61,7 @@ Load `example_workflows/tpose_sheet_to_character.json`, choose your picture, typ
 | 3. Material map | TRELLIS.2 | 2.2 min |
 | 4. Colours, skeleton, moves, sprites, zip (CPU) | **Build Character** | 2.4 min |
 
-With 16 GB of video memory, a run that starts right after another one took 15 minutes instead of 8: the models of the last step are still loaded.
+Several characters can wait in the queue: the nodes clear the video memory between them, so each takes the same time.
 
 The files are in `output/3d/<name>/`. Look at **measured** first: the red dots must sit on shoulders, elbows, wrists, hips, knees and ankles.
 

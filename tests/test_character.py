@@ -174,12 +174,23 @@ def test_white_jacket_on_white_ground():
     assert m[205:315, 225:375].mean() > .97 and m[545:].sum() == 0 and m[:90].sum() == 0
 
 
-def test_marks_and_strands_of_a_low_poly_face():
-    """eyes become marks on the skin; a yellow strand that hangs from the hair past the chin gets a material of its own"""
-    S = sheet.SIZE; pal_ = np.array([[70, 50, 40], [230, 170, 130], [225, 190, 90], [40, 60, 90]]); v = np.full((S, S), -1, np.int8); v[100:300, 600:930] = 0; v[300:600, 600:930] = 1; v[600:1400, 500:1030] = 3; v[300:660, 600:640] = 2; img = np.where(v[..., None] >= 0, pal_[v], 255).astype(np.uint8)
-    img[420:440, 690:730] = img[420:440, 800:840] = 25; pal = sheet.lab(pal_[None].astype(float))[0] * [sheet.LW, 1, 1]; c = dict(base=1400, top=100, center=765, neck=.615, hair=[0]); cl = {k: v.copy() for k in sheet.VIEWS}; det = {k: np.zeros((S, S), np.uint8) for k in sheet.VIEWS}
-    pal = sheet.hanging(cl, pal, c); assert c["hair"] == [0] and c["hang"] == [4] and len(pal) == 5 and (cl["front"][320:650, 605:635] == 4).all()
-    sheet.face_marks({k: img for k in sheet.VIEWS}, cl, det, pal, c); d = det["front"] > 0; assert d[425:435, 695:725].all() and d[425:435, 805:835].all() and d.sum() < 2 * 70 * 60 and (cl["front"][d] == 1).all()
+@pytest.mark.parametrize("inside", [False, True])
+def test_marks_and_strands_of_a_low_poly_face(inside):
+    """eyes become marks on the skin; a yellow strand that hangs from the hair past the chin gets a material of its own.
+    inside: the strand is close to the eyes and brighter than the skin, and its class was mixed with skin"""
+    S = sheet.SIZE; pal_ = np.array([[70, 50, 40], [230, 170, 130], [225, 190, 90], [40, 60, 90]]); v = np.full((S, S), -1, np.int8); v[100:300, 600:930] = 0; v[300:600, 600:930] = 1; v[600:1400, 500:1030] = 3; v[300:660, 600:640] = 2; v[300:660, 640:705 if inside else 640] = 2; img = np.where(v[..., None] >= 0, pal_[v], 255).astype(np.uint8)
+    img[420:440, 720:750] = img[420:440, 800:840] = 25; pal = sheet.lab(pal_[None].astype(float))[0] * [sheet.LW, 1, 1]; pal[2] = pal[1:3].mean(0) if inside else pal[2]; c = dict(base=1400, top=100, center=765, neck=.615, hair=[0]); cl = {k: v.copy() for k in sheet.VIEWS}; det = {k: np.zeros((S, S), np.uint8) for k in sheet.VIEWS}
+    views = {k: img for k in sheet.VIEWS}; pal = sheet.hanging(views, cl, pal, c); assert c["hair"] == [0] and c["hang"] == [4] and len(pal) == 5 and (cl["front"][320:650, 605:635] == 4).all()
+    sheet.face_marks(views, cl, det, pal, c); d = det["front"] > 0; assert d[425:435, 725:745].all() and d[425:435, 805:835].all() and d.sum() < 2 * 70 * 60 and (cl["front"][d] == 1).all()
+
+
+def test_low_poly_hair_with_the_colour_of_the_gloves():
+    """such hair becomes a material of its own; the head of a robot, which is one with its arms, does not"""
+    S = sheet.SIZE; v = np.full((S, S), -1, np.int8); v[100:260, 640:890] = 0; v[260:480, 660:870] = 1; v[480:1400, 600:930] = 2; v[520:600, 200:1330] = 2; v[520:600, 200:330] = v[520:600, 1200:1330] = 0
+    for face, own in (((230, 170, 130), True), ((70, 90, 160), False)):
+        pal_ = np.array([(70, 50, 40), face, (40, 160, 90)]); cl = {k: v.copy() for k in sheet.VIEWS}; views = {k: np.where(v[..., None] >= 0, pal_[v], 255).astype(np.uint8) for k in sheet.VIEWS}; pal = sheet.lab(pal_[None].astype(float))[0] * [sheet.LW, 1, 1]
+        pal = sheet.own_hair(views, cl, pal); assert len(pal) == 3 + own and (cl["front"][110:250, 650:880] == (3 if own else 0)).all() and (cl["front"][530:590, 210:320] == 0).all()
+        assert sheet.measure(views, cl, pal, True)[0]["hair"] == ([3] if own else [])
 
 
 def test_small_part_with_a_colour_of_its_own_is_kept():
@@ -188,3 +199,10 @@ def test_small_part_with_a_colour_of_its_own_is_kept():
     S, pal = lowpoly.flat_colours(V, F, col, one == 0, one, small=5e-3, facets=True); shown = pal[S.argmax(1)]                # both are smaller than the limit
     assert np.abs(shown[lens].mean(0) - col[lens][0]).max() < 25 and np.abs(shown[speck].mean(0) - col[0]).max() < 12
     S, pal = lowpoly.flat_colours(V, F, np.tile([170., 110., 70.], (n * n, 1)), one == 0, one, facets=True); assert len(pal) == 1          # a figure of one single colour
+
+
+def test_pictures_that_only_look_right_get_a_warning():
+    im = Image.open(Path(__file__).parent.parent / "example_workflows/tpose_sheet.jpg").convert("RGB"); im = im.resize((im.width // 3, im.height // 3)); a = np.asarray(im); third = a.shape[1] // 3; notes = lambda x: " ".join(sheet.split(Image.fromarray(x))[1])
+    assert notes(a) == ""
+    twice = np.concatenate([a[:, :third + 30], a[:, :third + 30], a[:, 2 * third - 60:]], 1); assert "strict profile" in notes(twice)          # a second front view in place of the side view
+    assert "not pure white" in notes(np.minimum(a, 236))

@@ -5,6 +5,7 @@ import re
 import tempfile
 from pathlib import Path
 
+import comfy.model_management as mm
 import folder_paths
 import numpy as np
 import torch
@@ -18,6 +19,13 @@ from .tpose_character.sprites import CELL, sheets
 
 Character = IO.Custom("TPOSE_CHARACTER")
 log = lambda *a: logging.info("[TPose Character] " + " ".join(str(x) for x in a))
+
+
+def _free_vram():
+    """Move the models of earlier steps out of video memory. ComfyUI keeps them there as long as the next model just fits; on a 16 GB card
+    the shape step then has too little room to work in and takes six times as long."""
+    mm.unload_all_models()
+    mm.soft_empty_cache()
 
 
 def _tensor(images):
@@ -45,6 +53,7 @@ class TPoseSheet(IO.ComfyNode):
 
     @classmethod
     def execute(cls, image, name, picture="smooth") -> IO.NodeOutput:
+        _free_vram()                                                             # whatever ran before this workflow
         folder = tempfile.mkdtemp(prefix="tpose_", dir=_temp()); im = Image.fromarray((image[0, ..., :3].cpu().numpy() * 255).round().astype(np.uint8))
         try:
             c, warn = sheet.prepare(im, folder, picture)
@@ -85,6 +94,7 @@ class TPoseBuild(IO.ComfyNode):
     @classmethod
     def execute(cls, character, shape, materials, triangles, texture_size, game_zip, style=STYLES[0], low_poly_triangles=2500) -> IO.NodeOutput:
         from comfy_api.latest import Types
+        _free_vram()                                                             # the rest runs on the CPU: leave the card to whatever comes next
         slug = re.sub(r"[^\w-]+", "_", character["name"]).strip("_") or "character"; folder = Path(character["folder"])
         out, file, n, sub, _ = folder_paths.get_save_image_path(f"3d/{slug}/{slug}", folder_paths.get_output_directory()); target = Path(out) / f"{file}_{n:05}_.glb"
         build(folder, _arrays(shape), _arrays(materials), target, triangles, int(texture_size), slug, sprites=game_zip, log=log, style=style, low_faces=low_poly_triangles); files = [str(target), *(str(target.with_suffix(e)) for e in ('.fbx', '.jpg'))]; tex = _tensor([Image.open(folder / "texture.png")]); preview = torch.zeros(1, 64, 64, 3)
