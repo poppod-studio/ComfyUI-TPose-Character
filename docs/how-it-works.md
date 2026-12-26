@@ -22,6 +22,15 @@ Hunyuan3D-2mv makes the shape from the three views. TRELLIS.2 paints it once mor
 4. Light is blended slowly between the views, while eyes, prints and buttons come only from the front or the back picture, so they stay sharp.
 5. Parts that no picture shows take the smoothed colour of their own material from around them, again along the surface.
 
+### Low-poly style (`lowpoly.py`)
+
+Used instead of the 2048 texture when **style** is `low poly`:
+
+1. The shape is rebuilt as one closed outer skin. The original has layers inside and edges shared by three or four triangles, and those cannot be simplified cleanly.
+2. The painted colours become a few flat ones. A border that fades slowly is a shadow and disappears, a border in one step is a real one and stays. Parts of one material, and all skin, share one colour.
+3. Triangles are cut along the colour borders and then reduced. The borders keep their place, and elbows, knees, hands and eyes keep more triangles than the rest.
+4. The texture holds colour swatches and small pieces of the picture for eyes, brows, mouth and prints. The skin of the face is shaded smoothly, everything else has hard edges.
+
 ## 4. Rig (`rig.py`)
 
 22 bones with the names of Mixamo, plus `Root` on the ground. Heights come from the picture. The place of the hip, knee and ankle is the middle of the real leg on the mesh, and depth is measured there too. A ball joint beside the body, as on a robot, is recognised by its shape and turns as a whole. A point belongs to the arm when it lies in the tube of the measured arm. Hair below the neck follows the head, and hair that touches a sleeve is cut free from it. The edge of a skirt swings with the legs and is kept apart from the legs inside it.

@@ -38,7 +38,7 @@ def read(path):
     return np.concatenate(Vs), np.concatenate(Fs), np.concatenate(Us) if tex is not None else None, tex
 
 
-def write_character(path, name, V, N, UV, F, joints, weights, bones, parent, pivots, clips, texture, quality=92):
+def write_character(path, name, V, N, UV, F, joints, weights, bones, parent, pivots, clips, texture, quality=92, material='body'):
     """skinned mesh + one texture + animations. clips: {name: (times, [(quaternions per bone, hip height)])}"""
     buf = bytearray(); bv = []; ac = []
 
@@ -67,7 +67,7 @@ def write_character(path, name, V, N, UV, F, joints, weights, bones, parent, piv
     bv.append({'buffer': 0, 'byteOffset': len(buf), 'byteLength': len(im)}); buf.extend(im)
     while len(buf) % 4: buf.append(0)
     js = {'asset': {'version': '2.0', 'generator': 'ComfyUI-TPose-Character'}, 'scene': 0, 'scenes': [{'nodes': [0, len(nodes) - 1]}], 'nodes': nodes, 'meshes': [{'name': name, 'primitives': [{'attributes': at, 'indices': ind, 'material': 0}]}],
-          'skins': [{'joints': list(range(len(bones))), 'inverseBindMatrices': ib, 'skeleton': 0}], 'materials': [{'name': 'body', 'doubleSided': True, 'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}, 'metallicFactor': 0, 'roughnessFactor': .75}}],
+          'skins': [{'joints': list(range(len(bones))), 'inverseBindMatrices': ib, 'skeleton': 0}], 'materials': [{'name': material, 'doubleSided': True, 'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}, 'metallicFactor': 0, 'roughnessFactor': .75}}],
           'textures': [{'source': 0, 'sampler': 0}], 'samplers': [{'magFilter': 9729, 'minFilter': 9987}], 'images': [{'bufferView': len(bv) - 1, 'mimeType': 'image/jpeg'}], 'animations': an, 'accessors': ac, 'bufferViews': bv, 'buffers': [{'byteLength': len(buf)}]}
     jb = json.dumps(js, separators=(',', ':')).encode(); jb += b' ' * (-len(jb) % 4); size = 28 + len(jb) + len(buf)
     with open(path, 'wb') as f: f.write(struct.pack('<IIIII', 0x46546C67, 2, size, len(jb), 0x4E4F534A) + jb + struct.pack('<II', len(buf), 0x4E4942) + bytes(buf))

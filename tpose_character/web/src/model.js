@@ -9,9 +9,9 @@ export class Model3D extends THREE.Group {
     const skins = []; this.root.traverse(o => { if (o.isSkinnedMesh) skins.push(o); });
     this.skins = skins; this.triangles = 0;
     for (const o of skins) {
-      const map = o.material.map; map.anisotropy = 8;
-      // the texture already contains soft light, so only part of it reacts to the scene lights
-      o.material = new THREE.MeshLambertMaterial({ map, emissiveMap: map, emissive: 0xffffff, emissiveIntensity: .5, color: new THREE.Color(.52, .52, .52) });
+      const map = o.material.map, flat = o.material.name === 'low poly'; map.anisotropy = 8;
+      // the texture already contains soft light, so only part of it reacts to the scene lights. Flat colours have none: there the light shows the facets
+      o.material = new THREE.MeshLambertMaterial({ map, emissiveMap: map, emissive: 0xffffff, emissiveIntensity: flat ? .12 : .5, color: new THREE.Color().setScalar(flat ? .8 : .52) });
       o.castShadow = o.receiveShadow = true; o.frustumCulled = false; this.triangles += o.geometry.index.count / 3;
       // polygon view: the same mesh drawn again as lines, moved by the same bones
       o.userData.color = o.material; o.userData.clay = new THREE.MeshLambertMaterial({ color: 0xd9d2c5, flatShading: true });

@@ -18,7 +18,7 @@
 Phones get a stick and buttons on the screen. Speeds, height and language are in `config.js`.
 
 ## Use the character elsewhere
-`character.glb` is standard glTF: 13 bones, clips `idle` `walk` `run` `jump` `sit`, one texture. It opens in Blender, Unity (glTFast), Godot and three.js.
+`character.glb` is standard glTF: 23 bones, clips `idle` `walk` `run` `jump` `sit`, one texture. It opens in Blender, Unity (glTFast), Godot and three.js.
 `sheets/*.png` are the sprites: columns = frames, rows = 16 directions. Row 0 faces the camera, the next rows turn until the character looks to the right of the picture. The feet are at 90 % of the cell height, the body is 80 % of it. `jump` = crouch, up, down, land.
 `sheets/sheets.json` has the frame counts; `stride` = distance per walk cycle in body heights (keeps the feet from sliding).
 

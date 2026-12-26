@@ -61,6 +61,14 @@ Load `example_workflows/tpose_sheet_to_character.json`, choose your picture, typ
 
 The files are in `output/3d/<name>/`. Look at **measured** first: the red dots must sit on shoulders, elbows, wrists, hips, knees and ankles.
 
+## Low-poly style (optional)
+
+![the same characters in the low-poly style](docs/images/lowpoly.jpg)
+
+Set **style** on *Build Character* to `low poly`. The default `smooth` is unchanged. You get the same files, skeleton and moves, but the character has about 2 500 triangles, hard edges and one flat colour per material. Only eyes, brows, mouth and prints keep a piece of the picture.
+
+**low_poly_triangles** sets the number. Fewer triangles look more angular: 1 200 has clear facets, 5 000 is almost smooth. Without ComfyUI: `python -m tpose_character build … --low-poly 2500`.
+
 ## Use the character elsewhere
 
 The FBX has 22 bones with the Mixamo names (`Hips`, `Spine`, `LeftArm`, `LeftUpLeg`, …) plus a `Root` on the ground. It rests in the T-pose with no rotation on any bone, faces +Z and is 1 m tall. The texture and the five moves are inside the file; Unity wants the texture beside it as well, that is the `.jpg` with the same name.

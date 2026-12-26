@@ -1150,6 +1150,30 @@
      }
     ]
    },
+   "optional": {
+    "style": [
+     "COMBO",
+     {
+      "default": "smooth",
+      "tooltip": "low poly: hard edges and flat colours. 'triangles' and 'texture_size' are not used then.",
+      "multiselect": false,
+      "options": [
+       "smooth",
+       "low poly"
+      ]
+     }
+    ],
+    "low_poly_triangles": [
+     "INT",
+     {
+      "default": 2500,
+      "min": 500,
+      "max": 20000,
+      "step": 100,
+      "tooltip": "Only for the low poly style."
+     }
+    ]
+   },
    "hidden": {
     "prompt": [
      "PROMPT"
@@ -1167,6 +1191,10 @@
     "triangles",
     "texture_size",
     "game_zip"
+   ],
+   "optional": [
+    "style",
+    "low_poly_triangles"
    ],
    "hidden": [
     "prompt",

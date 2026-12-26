@@ -10,6 +10,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+from tpose_character.util import surface_samples
 from tpose_character import glb, sheet  # noqa: E402
 from tpose_character.build import build  # noqa: E402
 from tpose_character.rig import ANIMS, PARENT, pose  # noqa: E402
@@ -43,7 +44,8 @@ def _mesh():
     V, F, C, n = [], [], [], 0
     for col, a, b, r in _all_parts():
         a, b = np.array(a, float), np.array(b, float); u = np.linspace(0, np.pi, 25); v = np.linspace(0, 2 * np.pi, 33); U, W = np.meshgrid(u, v, indexing="ij"); s = np.stack([np.sin(U) * np.cos(W), np.cos(U), np.sin(U) * np.sin(W)], -1).reshape(-1, 3); axis = b - a
-        p = s * r + np.where((s @ axis)[:, None] > 0, b, a); q = np.arange(24 * 33).reshape(24, 33)[:, :-1].ravel(); f = np.concatenate([np.c_[q, q + 1, q + 33], np.c_[q + 1, q + 34, q + 33]]); V.append(p); F.append(f + n); C.append(np.repeat([col], len(p), 0)); n += len(p)
+        t = np.clip(.5 + 2 * (s @ axis) / (np.linalg.norm(axis) + 1e-9), 0, 1)[:, None]; p = s * r + a + axis * t                  # points along the straight part too: colours are read at the points
+        q = np.arange(24 * 33).reshape(24, 33)[:, :-1].ravel(); f = np.concatenate([np.c_[q, q + 1, q + 33], np.c_[q + 1, q + 34, q + 33]]); V.append(p); F.append(f + n); C.append(np.repeat([col], len(p), 0)); n += len(p)
     V, F, C = map(np.concatenate, (V, F, C)); pal = np.unique(C, axis=0); tex = np.repeat(np.repeat(pal[None], 8, 0), 8, 1).astype(np.uint8); i = (C[:, None] == pal).all(2).argmax(1); uv = np.c_[(i + .5) / len(pal), np.full(len(C), .5)]; return V, F, uv, tex
 
 
@@ -119,3 +121,18 @@ def test_eye_marks_are_the_points_on_the_eye(kind):
     me = SimpleNamespace(project=lambda p, n: ([("front", y.ravel(), x.ravel(), np.ones(1600))],), detail={"front": eye}, rig=SimpleNamespace(neck=0.1))
     tree = Painter._marks(me, p, None)
     assert tree.n == 100 and np.allclose(tree.mins, [0.25, 0.5, 0]) and np.allclose(tree.maxes, [0.475, 0.725, 0])
+
+
+def test_low_poly(tmp_path):
+    """few triangles with hard edges, a closed surface, and every part in its own flat colour"""
+    sheet.prepare(_sheet(), tmp_path); m = _mesh(); out = build(tmp_path, (m[0], m[1], None, None), m, samples=60000, log=lambda *a: None, style="low poly", low_faces=1200)
+    V, F, uv, tex = glb.read(out); assert 900 < len(F) <= 1200 and len(V) == 3 * len(F)
+    _, w = np.unique(np.round(V, 5), axis=0, return_inverse=True); f = w.reshape(-1)[F]; e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1); assert (np.unique(e, axis=0, return_counts=True)[1] % 2 == 0).mean() > .99
+    i, b = surface_samples(V, F, 40000, 0); on = lambda x: (x[F[i]] * b[..., None]).sum(1); q = on(V) / np.ptp(V[:, 1]); k = on(uv) * len(tex); look = lambda p: tex[tuple(k[np.linalg.norm(q - p, axis=1).argmin()][::-1].astype(int))].astype(int)
+    for p, col in (((0, .42, .095), SHIRT), ((.35, .53, .02), SKIN), ((.055, .2, .045), PANTS), ((0, .95, -.1), HAIR)): assert np.abs(look(p) - col).max() < 40, p
+    from tpose_character.sprites import sheets
+    s = sheets(tmp_path, moves=["walk"], workers=0, log=lambda *a: None); assert s["walk"][:256, :256, 3].max() == 255
+
+
+def test_unknown_style_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="style"): build(tmp_path, None, None, style="cubist")

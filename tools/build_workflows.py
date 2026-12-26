@@ -69,7 +69,7 @@ def build(image="tpose_sheet.jpg"):
     n("undo", "ApplyMeshTransform", [2860, 1260], {"invert": True}, {"mesh": ("apply", 0), "transform": ("enc", 2)})
 
     G.append(("4. Character: colours of the sheet, skeleton, five moves, sprites, game zip (CPU)", -40, 2020, 1800, 640, "#3f9e5a"))
-    n("build", "TPoseBuildCharacter", [0, 2080], {"triangles": 24000, "texture_size": "2048", "game_zip": True}, {"character": ("sheet", 0), "shape": ("shape", 0), "materials": ("undo", 0)})
+    n("build", "TPoseBuildCharacter", [0, 2080], {"triangles": 24000, "texture_size": "2048", "game_zip": True, "style": "smooth", "low_poly_triangles": 2500}, {"character": ("sheet", 0), "shape": ("shape", 0), "materials": ("undo", 0)})
     n("files", "PreviewAny", [0, 2440], {}, {"source": ("build", 3)})
     n("tex", "PreviewImage", [720, 2080], {}, {"images": ("build", 1)})
     n("spr", "PreviewImage", [1080, 2080], {}, {"images": ("build", 2)})

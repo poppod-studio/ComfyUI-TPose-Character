@@ -8,10 +8,13 @@ from scipy import ndimage as ndi
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 import fast_simplification, xatlas
-from . import fbx, glb
+from . import fbx, glb, lowpoly
 from .paint import Painter
 from .rig import Rig, PARENT, ARMS, pose, normalize, ANIMS
 from .util import vertex_normals, surface_samples
+
+
+STYLES = 'smooth', 'low poly'
 
 
 def load_sheet(folder):
@@ -60,24 +63,37 @@ def animation_clips(rig, v, W):
     return out
 
 
-def build(folder, shape, materials, out=None, faces=24000, texture=2048, name='Character', samples=600000, sprites=True, log=print):
-    """shape and materials are GLB paths or (vertices, faces, uv, texture) tuples; folder is the one filled by sheet.prepare(). Returns the path of the GLB."""
+def build(folder, shape, materials, out=None, faces=24000, texture=2048, name='Character', samples=600000, sprites=True, log=print, style='smooth', low_faces=2500):
+    """shape and materials are GLB paths or (vertices, faces, uv, texture) tuples; folder is the one filled by sheet.prepare(). Returns the path of the GLB.
+    style 'low poly' gives low_faces triangles with hard edges and flat colours instead (faces and texture are not used then)."""
+    if style not in STYLES: raise ValueError(f'style must be one of {STYLES}')
     t0 = time.time(); say = lambda *a: log(f'{time.time() - t0:5.1f}s', *a); f = Path(folder); out = Path(out or f / 'character.glb'); c, views, classes, detail = load_sheet(f)
     V, F, _, _ = shape if isinstance(shape, tuple) else glb.read(shape); M = materials if isinstance(materials, tuple) else glb.read(materials)
     if M[3] is None: raise ValueError('the material mesh has no texture')
     V, F = weld(V, F); V, norm = normalize(V, c); ref = texture_points(M); ref = (norm(ref[0]), ref[1], ref[2]); N = vertex_normals(V, F); i, b = surface_samples(V, F, samples); hp = (V[F[i]] * b[..., None]).sum(1); hn = (N[F[i]] * b[..., None]).sum(1); hn /= np.linalg.norm(hn, axis=1, keepdims=True) + 1e-9
     rig = Rig(c, V, hp); say('joints', {k: np.round(v, 3).tolist() for k, v in rig.J.items()}, 'arm swing', rig.down); painter = Painter(c, rig, views, classes, detail, hp, hn, lookup(ref, hp, hn), (V, F, N, lookup(ref, V, N)), say)
-    v, tri = fast_simplification.simplify(V.astype('f4'), F.astype('i4'), target_count=faces, agg=3); tri = _outward(v, tri.astype(int), V, N); vm, idx, uv = xatlas.parametrize(v, tri.astype('u4')); tri = idx.astype(int); v = v[vm].astype(float); d, j = cKDTree(V).query(v, k=4, workers=4); n = (N[j] * (1 / (d + 1e-5))[..., None]).sum(1); n /= np.linalg.norm(n, axis=1, keepdims=True)
-    say(len(tri), 'triangles,', len(v), 'vertices'); I, B = rasterize(uv, tri, texture); m = I >= 0; q = tri[I[m]]; w = B[m][..., None]; p = (v[q] * w).sum(1); pn = (n[q] * w).sum(1); pn /= np.linalg.norm(pn, axis=1, keepdims=True) + 1e-9
-    col = painter.colour(p, pn); say(len(p), 'texels painted'); tex = np.zeros((texture, texture, 3)); tex[m] = col; ix = ndi.distance_transform_edt(~m, return_distances=False, return_indices=True); tex = np.clip(tex[ix[0], ix[1]], 0, 255).astype(np.uint8); Image.fromarray(tex).save(f / 'texture.png')
+    low = style == 'low poly'
+
+    def stuck(p, f, hair, W):
+        """triangles between hair and an arm: hair that lies on an arm is one surface with it, and would be pulled along like a curtain"""
+        a = sum(W[k] for k in ARMS); return (a[f].max(1) > .6) & (np.where(hair[f] > .5, W['Head'][f], 0).max(1) > .35)
+    cut = lambda p, f: stuck(p, f, h := painter.hair(p), rig.weights(p, h)) if c['hair'] else np.zeros(len(f), bool)
+    if low:
+        v, n, uv, tri, tex = lowpoly.make(painter, V, F, N, painter.colour(V, N), cut, rig, low_faces, say); Image.fromarray(tex).save(f / 'texture.png')
+    else:
+        v, tri = fast_simplification.simplify(V.astype('f4'), F.astype('i4'), target_count=faces, agg=3); tri = _outward(v, tri.astype(int), V, N); vm, idx, uv = xatlas.parametrize(v, tri.astype('u4')); tri = idx.astype(int); v = v[vm].astype(float); d, j = cKDTree(V).query(v, k=4, workers=4); n = (N[j] * (1 / (d + 1e-5))[..., None]).sum(1); n /= np.linalg.norm(n, axis=1, keepdims=True)
+        say(len(tri), 'triangles,', len(v), 'vertices'); I, B = rasterize(uv, tri, texture); m = I >= 0; q = tri[I[m]]; w = B[m][..., None]; p = (v[q] * w).sum(1); pn = (n[q] * w).sum(1); pn /= np.linalg.norm(pn, axis=1, keepdims=True) + 1e-9
+        col = painter.colour(p, pn); say(len(p), 'texels painted'); tex = np.zeros((texture, texture, 3)); tex[m] = col; ix = ndi.distance_transform_edt(~m, return_distances=False, return_indices=True); tex = np.clip(tex[ix[0], ix[1]], 0, 255).astype(np.uint8); Image.fromarray(tex).save(f / 'texture.png')
     hair = painter.hair(v); W = rig.weights(v, hair); bones = list(PARENT); Wm = np.zeros((len(v), len(bones)))
     for k, w in W.items(): Wm[:, bones.index(k)] = w
-    if c['hair']:                                                                             # hair that lies on an arm is one surface with it: cut them apart, or it is pulled along like a curtain
-        a = sum(W[k] for k in ARMS); cut = (a[tri].max(1) > .6) & (np.where(hair[tri] > .5, W['Head'][tri], 0).max(1) > .35); tri = tri[~cut]; say('cut', int(cut.sum()), 'triangles between hair and arms')
+    if c['hair'] and not low: q = stuck(v, tri, hair, W); tri = tri[~q]; say('cut', int(q.sum()), 'triangles between hair and arms')
     top = np.argsort(-Wm, 1)[:, :4]; tw = np.take_along_axis(Wm, top, 1); tw /= tw.sum(1, keepdims=True); top[tw == 0] = 0
     clips = animation_clips(rig, v, W); args = v, n, uv, tri, top, tw, bones, PARENT, rig.pivots(), clips; jpg = io.BytesIO(); Image.fromarray(tex).save(jpg, 'JPEG', quality=95, subsampling=0); out.with_suffix('.jpg').write_bytes(jpg.getvalue())
-    size = glb.write_character(out, name, *args, tex), fbx.write_character(out.with_suffix('.fbx'), name, *args, jpg.getvalue()); say('wrote', out.name, 'and .fbx', *(round(x / 1e6, 2) for x in size), 'MB')
-    if sprites:
+    size = glb.write_character(out, name, *args, tex, 95 if low else 92, 'low poly' if low else 'body'), fbx.write_character(out.with_suffix('.fbx'), name, *args, jpg.getvalue()); say('wrote', out.name, 'and .fbx', *(round(x / 1e6, 2) for x in size), 'MB')
+    if sprites and low:
+        i, b = surface_samples(v, tri, int(2.5 * samples), 2); mix = lambda x: (x[tri[i]] * b[..., None]).sum(1); q = np.clip((mix(uv) * len(tex)).astype(int), 0, len(tex) - 1); P = Wm / Wm.sum(1, keepdims=True); w = mix(P).astype('f4')
+        np.savez(f / 'samples.npz', p=mix(v).astype('f4'), n=mix(n).astype('f4'), c=tex[q[:, 1], q[:, 0]].astype('f4'), light=(.62, .5), **{'w_' + k: w[:, bones.index(k)] for k in W}); rig.save(f / 'rig.pkl'); say('sprite points saved')
+    elif sprites:
         i, b = surface_samples(V, F, int(2.5 * samples), 2); sp = (V[F[i]] * b[..., None]).sum(1); sn = (N[F[i]] * b[..., None]).sum(1); sn /= np.linalg.norm(sn, axis=1, keepdims=True) + 1e-9
         hair = painter.hair(sp); W = rig.weights(sp, hair); keep = (hair < .4) | (sum(W[k] for k in ARMS) < .3); sp, sn = sp[keep], sn[keep]      # hair stuck to a sleeve would show as specks
         np.savez(f / 'samples.npz', p=sp.astype('f4'), n=sn.astype('f4'), c=painter.colour(sp, sn).astype('f4'), **{'w_' + k: x[keep] for k, x in W.items()}); rig.save(f / 'rig.pkl'); say('sprite points saved')

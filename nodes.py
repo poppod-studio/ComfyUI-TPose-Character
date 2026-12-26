@@ -12,7 +12,7 @@ from comfy_api.latest import IO, UI
 from PIL import Image
 
 from .tpose_character import sheet
-from .tpose_character.build import build
+from .tpose_character.build import STYLES, build
 from .tpose_character.pack import pack
 from .tpose_character.sprites import CELL, sheets
 
@@ -76,15 +76,17 @@ class TPoseBuild(IO.ComfyNode):
             inputs=[Character.Input("character"), IO.Mesh.Input("shape", tooltip="The untextured mesh from Hunyuan3D-2mv."),
                     IO.Mesh.Input("materials", tooltip="The same shape with a TRELLIS.2 texture. Only its borders between materials are used, not its colours."),
                     IO.Int.Input("triangles", default=24000, min=2000, max=200000, step=1000), IO.Combo.Input("texture_size", options=["1024", "2048", "4096"], default="2048"),
-                    IO.Boolean.Input("game_zip", default=True, tooltip="Also make sprite sheets and a playable web demo.")],
+                    IO.Boolean.Input("game_zip", default=True, tooltip="Also make sprite sheets and a playable web demo."),
+                    IO.Combo.Input("style", options=list(STYLES), default=STYLES[0], optional=True, tooltip="low poly: hard edges and flat colours. 'triangles' and 'texture_size' are not used then."),
+                    IO.Int.Input("low_poly_triangles", default=2500, min=500, max=20000, step=100, optional=True, tooltip="Only for the low poly style.")],
             outputs=[IO.File3DGLB.Output(display_name="character_glb"), IO.Image.Output(display_name="texture"), IO.Image.Output(display_name="sprites"), IO.String.Output(display_name="files")])
 
     @classmethod
-    def execute(cls, character, shape, materials, triangles, texture_size, game_zip) -> IO.NodeOutput:
+    def execute(cls, character, shape, materials, triangles, texture_size, game_zip, style=STYLES[0], low_poly_triangles=2500) -> IO.NodeOutput:
         from comfy_api.latest import Types
         slug = re.sub(r"[^\w-]+", "_", character["name"]).strip("_") or "character"; folder = Path(character["folder"])
         out, file, n, sub, _ = folder_paths.get_save_image_path(f"3d/{slug}/{slug}", folder_paths.get_output_directory()); target = Path(out) / f"{file}_{n:05}_.glb"
-        build(folder, _arrays(shape), _arrays(materials), target, triangles, int(texture_size), slug, sprites=game_zip, log=log); files = [str(target), *(str(target.with_suffix(e)) for e in ('.fbx', '.jpg'))]; tex = _tensor([Image.open(folder / "texture.png")]); preview = torch.zeros(1, 64, 64, 3)
+        build(folder, _arrays(shape), _arrays(materials), target, triangles, int(texture_size), slug, sprites=game_zip, log=log, style=style, low_faces=low_poly_triangles); files = [str(target), *(str(target.with_suffix(e)) for e in ('.fbx', '.jpg'))]; tex = _tensor([Image.open(folder / "texture.png")]); preview = torch.zeros(1, 64, 64, 3)
         if game_zip:
             # sprites run in this process: spawning workers would import ComfyUI again on Windows
             s = sheets(folder, workers=0, log=log); import shutil; shutil.copy(target, folder / "character.glb"); files.append(pack(folder, slug, target.with_suffix(".zip"), log))
